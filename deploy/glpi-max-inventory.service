@@ -1,0 +1,22 @@
+[Unit]
+Description=GLPI MAX Inventory polling worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+StateDirectory=glpi-max-inventory
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/php /usr/local/lib/glpi-max-inventory/bin/worker.php /etc/glpi-max-inventory/config.json
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
