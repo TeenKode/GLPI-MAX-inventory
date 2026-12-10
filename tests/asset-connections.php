@@ -12,9 +12,9 @@ namespace {
     final class Printer { public static function canView(): bool{return true;} }
     final class Peripheral { public static function canView(): bool{return true;} }
     final class HiddenAsset { public static function canView(): bool{return false;} }
-    final class PluginMobilescanError extends \RuntimeException { public function __construct(public int $status){parent::__construct('denied');} }
+    final class PluginMobilescanError extends \RuntimeException { public function __construct(string $message='denied',public int $status=400){parent::__construct($message);} }
     function plugin_mobilescan_load(string $type,int $id,bool $write=false,bool $requireNumber=true): object {
-        if($id===99){throw new PluginMobilescanError(403);}
+        if($id===99){throw new PluginMobilescanError('denied',403);}
         return (object)['fields'=>['id'=>$id,'name'=>$type.' '.$id,'locations_id'=>in_array($id,[1,2,5],true)?11:21]];
     }
     function plugin_mobilescan_pack(string $type,array $fields,array $types): array {
