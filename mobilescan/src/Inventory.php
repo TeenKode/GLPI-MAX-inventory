@@ -52,7 +52,7 @@ final class Inventory
     public static function supportedTypes(): array
     {
         $types = plugin_mobilescan_types();
-        unset($types[\NetworkEquipment::class], $types[\Peripheral::class]);
+        // Peripheral assets participate in native GLPI connections as well.
         return $types;
     }
 
@@ -230,6 +230,31 @@ final class Inventory
         }
         $item = plugin_mobilescan_load($type, $id, false, false);
         return plugin_mobilescan_pack($type, $item->fields, $this->types);
+    }
+
+    // Read-only traversal of both sides of native GLPI 12 connections.
+    public function connections(string $type,int $id): array
+    {
+        global $DB;
+        $this->catalogAsset($type,$id);
+        $types=$this->catalogTypes();
+        $table=\Glpi\Asset\Asset_PeripheralAsset::getTable();
+        $result=[];
+        foreach (['asset'=>'peripheral','peripheral'=>'asset'] as $from=>$to) {
+            foreach ($DB->request(['FROM'=>$table,'WHERE'=>[
+                'itemtype_'.$from=>$type,'items_id_'.$from=>$id,'is_deleted'=>0,
+            ]]) as $row) {
+                $target=(string)$row['itemtype_'.$to];$targetId=(int)$row['items_id_'.$to];
+                $key=$target.':'.$targetId;
+                if ($targetId<1 || !isset($types[$target]) || isset($result[$key]) || ($target===$type && $targetId===$id)) { continue; }
+                try { $asset=$this->catalogAsset($target,$targetId); }
+                catch (\PluginMobilescanError $error) { if($error->status===403){continue;}throw $error; }
+                $result[$key]=$asset;
+            }
+        }
+        $result=array_values($result);
+        usort($result,static fn($a,$b)=>strcmp($a['type'],$b['type'])?:strnatcasecmp($a['name'],$b['name'])?:($a['id']<=>$b['id']));
+        return $result;
     }
 
     public function canEdit(string $type, int $id): bool
