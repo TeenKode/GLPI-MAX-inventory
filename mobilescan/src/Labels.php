@@ -4,10 +4,13 @@ namespace GlpiPlugin\Maxinventory;
 
 final class Labels
 {
+    private const MIN_ANCHOR_CONFIDENCE = 55.0;
+    private const MAX_PIXELS = 3_000_000;
+
     public static function read(string $bytes, string $directory): array
     {
         $result = self::inspect($bytes, $directory);
-        return array_slice(array_values(array_unique(array_merge($result['barcodes'], $result['numbers']))), 0, 10);
+        return self::values(array_merge($result['barcodes'], $result['numbers']));
     }
 
     public static function inspect(string $bytes, string $directory): array
@@ -22,138 +25,198 @@ final class Labels
         }
         try {
             $size = @getimagesizefromstring($bytes);
-            if (!$size) {
-                throw new \DomainException('Не удалось прочитать изображение.');
+            if (!$size || $size[0]*$size[1]>12_000_000 || strlen($bytes)>8_000_000) {
+                throw new \DomainException('Пришлите фото размером до 12 Мп и 8 МБ.');
             }
-            $pixels = $size[0] * $size[1];
-            if ($pixels > 3_000_000) {
-                $image = @imagecreatefromstring($bytes);
-                if (!$image) {
-                    throw new \DomainException('Не удалось декодировать изображение.');
-                }
-                $scale = sqrt(3_000_000 / $pixels);
-                $width = max(1, (int) floor($size[0] * $scale));
-                $height = max(1, (int) floor($size[1] * $scale));
-                $smaller = imagecreatetruecolor($width, $height);
-                imagefill($smaller, 0, 0, imagecolorallocate($smaller, 255, 255, 255));
-                imagecopyresampled($smaller, $image, 0, 0, 0, 0, $width, $height, $size[0], $size[1]);
-                unset($image, $bytes);
-                if (!imagejpeg($smaller, $path, 90)) {
-                    throw new \RuntimeException('Cannot save normalized photo');
-                }
+            $image = @imagecreatefromstring($bytes);
+            if (!$image) {
+                throw new \DomainException('Не удалось декодировать изображение.');
+            }
+            if ($size[0]*$size[1]>self::MAX_PIXELS) {
+                $scale=sqrt(self::MAX_PIXELS/($size[0]*$size[1]));
+                $smaller=imagescale($image,max(1,(int)floor($size[0]*$scale)),max(1,(int)floor($size[1]*$scale)),IMG_BILINEAR_FIXED);
+                if (!$smaller) { throw new \RuntimeException('Cannot resize OCR image'); }
+                $image=$smaller;
                 unset($smaller);
-            } elseif (file_put_contents($path, $bytes) !== strlen($bytes)) {
-                throw new \RuntimeException('Cannot save temporary photo');
             }
-            $file = escapeshellarg($path);
-            $barcodes = [];
-            exec('/usr/bin/timeout 10 /usr/bin/zbarimg --quiet --raw ' . $file . ' 2>/dev/null', $barcodes);
-            $codes = self::values($barcodes);
-            $deadline = microtime(true) + 18;
-            $lines = self::ocr($path, $deadline);
-            [$labelled, $structured, $loose] = self::numbers($lines);
-            if (!$labelled) {
-                $image = @imagecreatefromstring(file_get_contents($path));
-                if ($image) {
-                    // Try the usual position of text on a centred equipment label before scanning noisy surroundings.
-                    $w = imagesx($image);
-                    $h = imagesy($image);
-                    foreach ([[.2, .385, .63, .09], [.23, .40, .34, .06]] as [$x, $y, $width, $height]) {
-                        $region = imagecrop($image, ['x' => (int) ($w * $x), 'y' => (int) ($h * $y),
-                            'width' => max(1, (int) ($w * $width)), 'height' => max(1, (int) ($h * $height))]);
-                        if (!$region) {
-                            continue;
-                        }
-                        $enlarged = imagescale($region, min(1800, imagesx($region) * 2));
-                        if ($enlarged && imagejpeg($enlarged, $path, 95)) {
-                            $focused = self::ocr($path, $deadline, 6);
-                            [$labelled, $focusedStructured, $focusedLoose] = self::numbers($focused);
-                            $structured = array_merge($focusedStructured, $structured);
-                            $loose = array_merge($focusedLoose, $loose);
-                            if ($labelled) {
-                                $lines = array_merge($focused, $lines);
-                            }
-                        }
-                        unset($region, $enlarged);
-                        if ($labelled) {
-                            break;
-                        }
-                    }
-                    imagefilter($image, IMG_FILTER_GRAYSCALE);
-                    imagefilter($image, IMG_FILTER_CONTRAST, -35);
-                    foreach ([0, 90, 270, 180] as $angle) {
-                        if ($labelled || microtime(true) >= $deadline) {
-                            break;
-                        }
-                        $variant = $angle === 0 ? $image : imagerotate($image, $angle, 0xffffff);
-                        if (!$variant || !imagejpeg($variant, $path, 95)) {
-                            continue;
-                        }
-                        unset($variant);
-                        $variantLines = self::ocr($path, $deadline);
-                        [$preferred, $variantStructured, $other] = self::numbers($variantLines);
-                        $structured = array_merge($structured, $variantStructured);
-                        $loose = array_merge($loose, $other);
-                        if ($preferred) {
-                            $labelled = $preferred;
-                            $lines = array_merge($variantLines, $lines);
-                            break;
-                        }
-                        $lines = array_merge($lines, $variantLines);
-                    }
+            unset($bytes);
+            if (!imagejpeg($image,$path,95)) { throw new \RuntimeException('Cannot stage OCR image'); }
+            $barcodes=[];
+            exec('/usr/bin/timeout -k 1 5 /usr/bin/zbarimg --quiet --raw '.escapeshellarg($path).' 2>/dev/null',$barcodes,$barcodeStatus);
+            if (!in_array($barcodeStatus,[0,4],true)) { error_log('GLPI OCR: ZBar exit '.$barcodeStatus); }
+            $codes=self::values($barcodeStatus===0?$barcodes:[]);
+            $passes=[];
+            // Every cardinal rotation gets its own bounded attempt. No cropping or
+            // low-confidence match is allowed to consume the rotation budget first.
+            foreach ([0,90,180,270] as $angle) {
+                $passes[]=self::pass($image,$path,$angle,11,5);
+            }
+            $best=self::best($passes);
+            // Sparse text is appropriate for a whole label in a photograph.
+            // A block pass on the best orientation often recovers a missing name.
+            $passes[]=self::pass($image,$path,$best['angle']??0,6,5,true);
+            $best=self::best($passes);
+            if (!$best || !$best['strong']) {
+                // Oblique labels: diagonal rotations and a small skew correction.
+                // Independent per-pass limits keep a bad orientation from starving
+                // the remaining ones; skip optional work after a strong candidate.
+                $seed=$best['angle']??0;
+                foreach ([($seed+15)%360,($seed+345)%360,45,135,225,315] as $angle) {
+                    $passes[]=self::pass($image,$path,$angle,11,3,true);
+                    $best=self::best($passes);
+                    if ($best && $best['strong']) { break; }
                 }
             }
-            $text = implode("\n", self::values($lines, 60));
-            return ['barcodes' => $codes, 'labelled_numbers' => $labelled,
-                'numbers' => self::values($labelled ?: array_merge($structured, $loose)), 'text' => $text];
+            $best=self::best($passes);
+            if ($best===null) {
+                // A successful empty TSV means unreadable text; all failed subprocesses
+                // mean an engine problem. A decoded barcode remains useful either way.
+                if (!$codes) { throw new \DomainException('Распознавание текста временно недоступно. Введите номер вручную.'); }
+                return ['barcodes'=>$codes,'labelled_numbers'=>[],'numbers'=>[],'text'=>'','names'=>[]];
+            }
+            $labelled=$numbers=$names=$lines=[];
+            // Retain distinct credible anchors from every rotation: ambiguous
+            // identifiers must remain ambiguous, rather than silently choosing one.
+            foreach ($passes as $pass) {
+                if ($pass===null) { continue; }
+                $labelled=array_merge($labelled,$pass['strong']);
+            }
+            // Other candidates and names come from the best orientation, including
+            // its alternate segmentation pass; do not fill menus with upside-down noise.
+            $same=array_values(array_filter($passes,static fn($p)=>$p!==null&&$p['angle']===$best['angle']));
+            usort($same,static fn($a,$b)=>$b['score']<=>$a['score']);
+            foreach ($same as $pass) {
+                $numbers=array_merge($numbers,$pass['numbers']);
+                $names=array_merge($names,$pass['names']);
+                $lines=array_merge($lines,$pass['lines']);
+            }
+            $labelled=self::values(array_merge($best['strong'],$labelled));
+            return [
+                'barcodes'=>$codes,
+                'labelled_numbers'=>$labelled,
+                'numbers'=>self::values(array_merge($labelled,$numbers)),
+                'names'=>self::values($names),
+                'text'=>implode("\n",self::values($lines,60)),
+                'rotation'=>$best['angle'],
+            ];
         } finally {
-            unlink($path);
+            if (is_file($path)) { unlink($path); }
         }
     }
 
-    private static function ocr(string $path, float $deadline, int $mode = 11): array
+    private static function pass(\GdImage $image,string $path,int $angle,int $psm,int $seconds,bool $contrast=false): ?array
     {
-        $seconds = (int) min(5, ceil($deadline - microtime(true)));
-        if ($seconds < 1) {
-            return [];
+        // Copy before filtering so the next pass always starts from the original.
+        $variant=($angle!==0 || $contrast) ? imagerotate($image,$angle,0xffffff) : $image;
+        if (!$variant) { return null; }
+        if ($contrast) {
+            imagefilter($variant,IMG_FILTER_GRAYSCALE);
+            imagefilter($variant,IMG_FILTER_CONTRAST,-20);
         }
-        $lines = [];
-        exec('/usr/bin/timeout ' . $seconds . ' /usr/bin/tesseract ' . escapeshellarg($path)
-            . ' stdout -l rus+eng --psm ' . $mode . ' 2>/dev/null', $lines);
-        return self::values($lines, 300);
+        if (!imagejpeg($variant,$path,95)) { throw new \RuntimeException('Cannot stage OCR variant'); }
+        unset($variant);
+        $out=[];
+        exec('OMP_THREAD_LIMIT=1 /usr/bin/timeout -k 1 '.$seconds.' /usr/bin/tesseract '.escapeshellarg($path)
+            .' stdout -l rus+eng --oem 1 --psm '.$psm.' tsv 2>/dev/null',$out,$status);
+        if ($status!==0) {
+            error_log('GLPI OCR: Tesseract exit '.$status.' rotation='.$angle.' psm='.$psm);
+            return null;
+        }
+        $rows=self::parseTsv($out);
+        return self::analyse($rows)+['angle'=>$angle];
     }
 
-    private static function numbers(array $lines): array
+    // Tesseract TSV word rows carry bounding boxes and individual confidence.
+    private static function parseTsv(array $out): array
     {
-        $labelled = [];
-        $structured = [];
-        $loose = [];
-        foreach ($lines as $line) {
-            $line = str_replace(["\u{2010}", "\u{2011}", "\u{2013}", "\u{2212}"], '-', $line);
-            if (preg_match('/\A\s*(?:и[нм]в(?:ентарный)?\.?\s*(?:номер|№)?|inventory\s*(?:number|no\.?)|(?:[\pL.]{0,6}\h*)?№)\s*[:№#-]?\s*(\d(?:[\d -]*\d)?|[\pL]{1,10}[-\/.]\d[\pL\d._\/-]*)/iu', $line, $match)) {
-                $candidate = str_replace(' ', '', $match[1]);
-                if (strlen($candidate) <= 50) {
-                    $labelled[] = $candidate;
+        $groups=[];
+        foreach ($out as $row) {
+            $v=explode("\t",$row,12);
+            if (count($v)!==12 || $v[0]!=='5' || !is_numeric($v[10])) { continue; }
+            $word=trim($v[11]);
+            if ($word==='' || !mb_check_encoding($word,'UTF-8') || preg_match('/[\x00-\x1f\x7f]/u',$word)) { continue; }
+            $key=implode(':',array_slice($v,1,4));
+            $groups[$key]['words'][]=$word;
+            $groups[$key]['confidence'][]=max(0,min(100,(float)$v[10]));
+        }
+        $lines=[];
+        foreach ($groups as $group) {
+            $line=implode(' ',$group['words']);
+            if (mb_strlen($line)>255) { continue; }
+            $lines[]=['text'=>$line,'confidence'=>array_sum($group['confidence'])/count($group['confidence'])];
+        }
+        return array_slice($lines,0,300);
+    }
+
+    // Do not guess lookalike characters or strip leading zeros. A token must
+    // contain a digit; optional prefixes and suffixes may be Latin or Cyrillic.
+    private static function token(string $value): ?string
+    {
+        $value=trim(str_replace(["\u{2010}","\u{2011}","\u{2013}","\u{2212}"],'-',$value));
+        if (preg_match('/\A\d+(?:\h+\d+)+\z/u',$value)) { $value=preg_replace('/\h/u','',$value); }
+        if (mb_strlen($value)<2 || mb_strlen($value)>50 || !preg_match('/\d/u',$value)
+            || !preg_match('/\A[\pL\d]+(?:[-._\/][\pL\d]+)*\z/u',$value)) { return null; }
+        return $value;
+    }
+
+    private static function analyse(array $rows): array
+    {
+        $strong=[];$numbers=[];$names=[];$lines=[];$anchor=-1;$quality=0.0;$letters=0;
+        $marker='/\A\s*(?:и[нм]в(?:ентарный)?\.?|inv(?:entory)?\.?)(?:\h*(?:номер|number|no\.?))?\h*[:№#]?\h*(.*)\z/iu';
+        foreach ($rows as $index=>$row) {
+            $line=$row['text'];$confidence=$row['confidence'];
+            $lines[]=$line;
+            $quality+=$confidence;
+            $letters+=min(40,preg_match_all('/[\pL\d]/u',$line));
+            if (preg_match($marker,$line,$m)) {
+                $value=self::token($m[1]);
+                if ($value===null && trim($m[1])==='' && isset($rows[$index+1])) {
+                    $value=self::token($rows[$index+1]['text']);
+                    $confidence=min($confidence,$rows[$index+1]['confidence']);
                 }
-            }
-            preg_match_all('/(?<![\pL\d])\d{2,12}\h*-\h*\d(?:[\d\h-]{0,25}\d)?(?![\pL\d])/u', $line, $matches);
-            foreach ($matches[0] as $match) {
-                $candidate = preg_replace('/\h/u', '', $match);
-                if (strlen(str_replace('-', '', $candidate)) >= 7) {
-                    $structured[] = $candidate;
+                if ($value!==null) {
+                    $numbers[]=$value;
+                    if ($confidence>=self::MIN_ANCHOR_CONFIDENCE) { $strong[]=$value; }
+                    if ($anchor<0) { $anchor=$index; }
                 }
+                continue;
             }
-            preg_match_all('/(?<!\d)\d{3,25}(?!\d)/u', $line, $matches);
-            $loose = array_merge($loose, $matches[0]);
+            // Unanchored tokens are only manual suggestions, never "labelled".
+            if (preg_match('/\A(?:код|code|s\/?n|serial|серийн\pL*)\b/iu',$line)) { continue; }
+            if (($value=self::token($line))!==null) { $numbers[]=$value; }
         }
-        return [self::values($labelled), self::values($structured), self::values($loose)];
+        $candidates=[];
+        foreach ($rows as $index=>$row) {
+            $line=$row['text'];
+            if ($row['confidence']<30 || !preg_match('/\pL{3}/u',$line)
+                || preg_match($marker,$line)
+                || preg_match('/\A\s*(?:код|code|штрихкод|barcode|серийн\pL*|serial|s\/?n|№)\b/iu',$line)) { continue; }
+            $rank=$row['confidence']+($anchor>=0&&$index<$anchor?max(0,30-5*($anchor-$index)):0);
+            $candidates[]=['text'=>$line,'rank'=>$rank];
+        }
+        usort($candidates,static fn($a,$b)=>$b['rank']<=>$a['rank']);
+        $names=array_column($candidates,'text');
+        $strong=self::values($strong);
+        $score=($strong?1000:0)+($anchor>=0?200:0)+($names?100:0)
+            +($rows?$quality/count($rows):0)+min(100,$letters);
+        return ['strong'=>$strong,'numbers'=>self::values(array_merge($strong,$numbers)),
+            'names'=>self::values($names),'lines'=>$lines,'score'=>$score];
     }
 
-    private static function values(array $lines, int $limit = 10): array
+    private static function best(array $passes): ?array
     {
-        $lines = array_filter(array_map('trim', $lines), static fn(string $line): bool =>
-            $line !== '' && mb_check_encoding($line, 'UTF-8') && mb_strlen($line) <= 255
-            && !preg_match('/[\x00-\x1f\x7f]/u', $line));
-        return array_slice(array_values(array_unique($lines)), 0, $limit);
+        $best=null;
+        foreach ($passes as $pass) {
+            if ($pass!==null && ($best===null || $pass['score']>$best['score'])) { $best=$pass; }
+        }
+        return $best;
+    }
+
+    private static function values(array $lines,int $limit=10): array
+    {
+        $lines=array_filter(array_map('trim',$lines),static fn(string $line):bool=>
+            $line!=='' && mb_check_encoding($line,'UTF-8') && mb_strlen($line)<=255
+            && !preg_match('/[\x00-\x1f\x7f]/u',$line));
+        return array_slice(array_values(array_unique($lines)),0,$limit);
     }
 }

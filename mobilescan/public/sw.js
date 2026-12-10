@@ -1,4 +1,4 @@
-const VERSION='0.8.4';
+const VERSION='0.9.0';
 const BASE=new URL('./',self.location.href);
 const CACHE='mobilescan:'+BASE.pathname+':'+VERSION;
 const FILES=['app.html','app.js','core.js','storage.js','photos.js','ocr.js','orientation.js','app.css','manifest.webmanifest','icon.svg','icon-192.png','icon-512.png','vendor/zxing.js'];

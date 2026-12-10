@@ -42,6 +42,10 @@ jobs:
           bash -n tools/fetch-vendor.sh
       - name: Test MAX menu and editor scenarios
         run: php tests/bot-dialog.php
+      - name: Install native OCR test dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng zbar-tools fonts-dejavu-core
+      - name: Test actual Tesseract with rotated labels
+        run: php tests/ocr-orientation.php
       - name: Test shared photo storage and deduplication
         run: php tests/photo-storage.php
       - name: Restore and verify pinned offline dependencies
