@@ -1,51 +1,7 @@
-# MAX Inventory для GLPI 12
+# GLPI Inventory 0.7.0
 
-Плагин 0.1.0 позволяет проводить проверку наличия техники в личном чате MAX. Служба на сервере GLPI получает сообщения через Long Polling. Входящий порт, вебхук и доступ телефона к серверу GLPI не требуются.
+GLPI 12 / Fields 1.25.1. Unified web scanner + MAX polling worker; installation directory remains `mobilescan`. The former `maxinventory` plugin is deactivated and backed up. No uninstall or database-table removal. Existing MAX config, cursor and service are preserved. A systemd override points the existing service to the merged worker. The installer copies the old encrypted config into the new secured context without removing the old copy.
 
-Плагин использует серверные функции **Mobile Scan 0.6.0**, его справочник типов, права GLPI и таблицу журнала. Поиск выполняется в выбранном кабинете по инвентарному номеру или штрихкоду из Mobile Scan. Фото читается на сервере через ZBar, при отсутствии штрихкода Tesseract ищет числовые кандидаты. Запись о наличии появляется после явного подтверждения. Повторное подтверждение одного актива в рамках одной проверки не создаёт вторую запись. Отчёт показывает число отмеченных активов.
+Before upgrading, migrate Mobile Scan labels into Fields (`inv`, `invnamefield`, `invbarcodefield`). Back up the database and flush any unsent browser offline inventory queue. Run `bash install.sh` from the unpacked archive as root. Default GLPI root `/opt/glpi`, DB `glpi_db`. The scanner remains at `/plugins/mobilescan/front/scan.php`; MAX configuration is at `/plugins/mobilescan/front/config.php`. See `mobilescan/README.ru.md` and `mobilescan/README.MAX.md`.
 
-## Установка на Debian 13
-
-1. Проверьте, что **Mobile Scan 0.6.0** установлен и активирован в GLPI. Разместите этот репозиторий в каталоге `plugins/maxinventory` установки GLPI и активируйте **MAX Inventory** в разделе плагинов.
-2. На сервере установите зависимости. Используйте ту же версию PHP CLI и набор расширений, что и у GLPI.
-
-   ```sh
-   sudo apt install php-cli php-curl php-mbstring zbar-tools tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng ca-certificates openssl
-   ```
-
-3. Скачайте корневой и выпускающий сертификаты Минцифры с [Госуслуг](https://www.gosuslugi.ru/tls). Из каталога плагина соберите отдельный CA bundle для бота. Подставьте фактические имена файлов. Скрипт принимает PEM и DER, сохраняет системные CA и добавляет указанные сертификаты для исходящих запросов службы.
-
-   ```sh
-   sudo sh deploy/install-ca.sh /path/to/russian_trusted_root_ca.cer /path/to/russian_trusted_sub_ca.cer
-   ```
-
-4. Заполните конфигурацию. Пример рассчитан на `www-data`. Для другого пользователя GLPI поменяйте группу файла и пользователя службы. Ключи в `accounts` — числовые ID пользователей MAX. Внутри задайте ID сотрудника, назначенного ему профиля и сущности GLPI. Данные GLPI доступны только привязанным аккаунтам в личном диалоге. Для первого запуска можно задать пустой объект `"accounts": {}`. До привязки команда `/id` сообщает пользователю только его собственный ID. После изменения конфигурации перезапустите службу. При нестандартной конфигурации GLPI можно добавить поле `glpi_env` с именем окружения.
-
-   ```sh
-   sudo install -o root -g www-data -m 0640 deploy/config.example.json /etc/glpi-max-inventory/config.json
-   sudoedit /etc/glpi-max-inventory/config.json
-   ```
-
-5. Проверьте, что у этого бота нет активной подписки на вебхук. Установите службу, указав фактический путь к плагину. Запускайте одну копию опроса на один токен.
-
-   ```sh
-   sudo ln -s /var/www/glpi/plugins/maxinventory /usr/local/lib/glpi-max-inventory
-   sudo install -m 0644 deploy/glpi-max-inventory.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now glpi-max-inventory
-   sudo journalctl -u glpi-max-inventory -n 40
-   ```
-
-Строка `MAX Inventory 0.1.0 ready` означает, что GLPI загрузился, плагины активны и MAX принял токен по TLS. Для фото серверу нужен исходящий HTTPS-доступ к адресу изображения, который вернул MAX. Фото JPEG/PNG до 10 МБ и 25 Мп обрабатываются во временном файле и удаляются после распознавания.
-
-## Проверка в MAX
-
-1. В личном чате отправьте `/start`, затем `/rooms`.
-2. Выберите кабинет командой `/room 42`, подставив его ID.
-3. Пришлите фото наклейки либо введите точный номер. Проверьте карточку и отправьте предложенную команду `/found …`.
-4. Отправьте `/finish`. Сверьте число отметок и пользователя в журнале Mobile Scan.
-5. Повторите проверку с учётной записью без доступа к выбранной сущности и проверьте отказ. Для проверки повторной доставки подтвердите тот же актив повторным поиском в той же проверке. Итоговое число должно остаться прежним.
-
-Служба хранит курсор и активные проверки в `/var/lib/glpi-max-inventory`. При ротации токена того же бота данные сохраняются. Для другого бота используйте отдельный каталог состояния. [MAX ограничивает срок хранения событий Long Polling](https://dev.max.ru/docs-api/methods/GET/updates/), поэтому после длительного простоя может потребоваться повторно отправить фото или команду.
-
-Лицензия GNU GPL v3 или новее.
+After installing, verify the plugin, scanner, MAX login and an inventory update from both interfaces. For a previously running MAX bot check `journalctl -u glpi-max-inventory -n 60`.
