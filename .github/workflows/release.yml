@@ -1,0 +1,39 @@
+name: GLPI Inventory release
+on:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate merged plugin
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -f mobilescan/bin/worker.php
+          test -f mobilescan/inc/fields.php
+          test -f mobilescan/front/config.php
+          test -f install.sh
+          php -r 'require "mobilescan/setup.php"; exit(plugin_version_mobilescan()["version"] === $argv[1] ? 0 : 1);' "$version"
+          (cd mobilescan && sha256sum -c SHA256SUMS)
+          find mobilescan -name '*.php' -print0 | xargs -0 -n1 php -l
+          find mobilescan/public -maxdepth 1 -name '*.js' -print0 | xargs -0 -n1 node --check
+          bash -n install.sh
+      - name: Build archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          tar -czf "dist/glpi-inventory-${version}.tar.gz" install.sh README.md mobilescan
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "GLPI Inventory ${GITHUB_REF_NAME#v}"
