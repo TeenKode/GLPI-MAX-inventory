@@ -1,0 +1,34 @@
+[Unit]
+Description=GLPI MAX Inventory polling worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+StateDirectory=glpi-max-inventory
+StateDirectoryMode=0700
+RuntimeDirectory=glpi-max-inventory
+RuntimeDirectoryMode=0700
+MemoryAccounting=yes
+MemoryHigh=128M
+MemoryMax=160M
+MemorySwapMax=32M
+Environment=OMP_THREAD_LIMIT=1
+Environment=MAGICK_MEMORY_LIMIT=32MiB
+Environment=MAGICK_MAP_LIMIT=32MiB
+Environment=MAGICK_DISK_LIMIT=0
+LogRateLimitIntervalSec=60s
+LogRateLimitBurst=40
+UMask=0077
+ExecStart=/usr/bin/php -d memory_limit=128M /usr/local/lib/glpi-max-inventory/bin/worker.php /etc/glpi-max-inventory/config.json
+Restart=always
+RestartSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

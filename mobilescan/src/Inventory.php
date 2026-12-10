@@ -1,0 +1,476 @@
+<?php
+
+namespace GlpiPlugin\Maxinventory;
+
+use Auth;
+use Location;
+use Session;
+use User;
+
+final class Inventory
+{
+    private array $types;
+
+    public function __construct(private array $account, ?array $enabledTypes = null)
+    {
+        global $DB;
+        $auth = new Auth();
+        $auth->user = new User();
+        if (!$auth->user->getFromDB($account['glpi_user'])) {
+            throw new \DomainException('Учётная запись GLPI недоступна.');
+        }
+        $auth->auth_succeded = true;
+        $DB->setTimezoneForUser($auth->user);
+        Session::init($auth, true);
+        if ((int) Session::getLoginUserID() !== $account['glpi_user']
+            || !isset($_SESSION['glpiprofiles'][$account['profile']])
+        ) {
+            throw new \DomainException('Учётная запись или профиль GLPI недоступны.');
+        }
+        Session::changeProfile($account['profile']);
+        $authorized = false;
+        $recursive = false;
+        $ancestors = getAncestorsOf('glpi_entities', $account['entity']);
+        foreach ($_SESSION['glpiactiveprofile']['entities'] ?? [] as $assignment) {
+            $direct = (int) $assignment['id'] === $account['entity'];
+            $inherited = !empty($assignment['is_recursive']) && in_array($assignment['id'], $ancestors);
+            $authorized = $authorized || $direct || $inherited;
+            $recursive = $recursive || $inherited || ($direct && !empty($assignment['is_recursive']));
+        }
+        if ((int) ($_SESSION['glpiactiveprofile']['id'] ?? 0) !== $account['profile']
+            || !$authorized
+            || !Session::changeActiveEntities($account['entity'], $recursive && ($account['recursive'] ?? true))
+        ) {
+            throw new \DomainException('Нет доступа к выбранной сущности GLPI.');
+        }
+        $this->types = self::supportedTypes();
+        if ($enabledTypes !== null) {
+            $this->types = array_intersect_key($this->types, array_fill_keys($enabledTypes, true));
+        }
+    }
+
+    public static function supportedTypes(): array
+    {
+        $types = plugin_mobilescan_types();
+        unset($types[\NetworkEquipment::class], $types[\Peripheral::class]);
+        return $types;
+    }
+
+    private static function searchPattern(string $query): string
+    {
+        return '%' . addcslashes($query, '\\%_') . '%';
+    }
+
+    public function rooms(int $offset = 0, int $limit = 100, string $query = '', bool $includeEntity = false): array
+    {
+        global $DB;
+        $rooms = [];
+        $entityIds = Session::getActiveEntities();
+        $where = ['entities_id' => $entityIds];
+        $entities = [];
+        if ($includeEntity && $entityIds) {
+            foreach ($DB->request(['FROM' => 'glpi_entities', 'WHERE' => ['id' => $entityIds]]) as $entity) {
+                $entities[(int) $entity['id']] = plugin_mobilescan_text($entity['name']);
+            }
+        }
+        if ($query !== '') {
+            $pattern = self::searchPattern($query);
+            $where['OR'] = ['completename' => ['LIKE', $pattern], 'name' => ['LIKE', $pattern], 'room' => ['LIKE', $pattern]];
+            if (preg_match('/\A[1-9]\d{0,9}\z/', $query)) {
+                $where['OR']['id'] = (int) $query;
+            }
+        }
+        foreach ($DB->request([
+            'FROM' => 'glpi_locations',
+            'WHERE' => $where,
+            'ORDER' => ['completename', 'id'],
+            'LIMIT' => $limit,
+            'START' => $offset,
+        ]) as $row) {
+            $name = plugin_mobilescan_text($row['completename'] ?: $row['name']);
+            $entity = $entities[(int) $row['entities_id']] ?? '';
+            $rooms[(int) $row['id']] = $entity === '' ? $name : $entity . ' · ' . $name;
+        }
+        return $rooms;
+    }
+
+    public function room(int $id): string
+    {
+        $location = new Location();
+        if (!$location->getFromDB($id) || !in_array((int) $location->fields['entities_id'], Session::getActiveEntities(), true)) {
+            throw new \DomainException('Кабинет недоступен.');
+        }
+        return plugin_mobilescan_text($location->fields['completename'] ?: $location->fields['name']);
+    }
+
+    public function catalogTypes(): array
+    {
+        return array_filter($this->types, static fn(string $type): bool => $type::canView(), ARRAY_FILTER_USE_KEY);
+    }
+
+    public function catalogPage(string $type, int $after, int|array|null $room, string $query = '', int $limit = 8): array
+    {
+        global $DB;
+        if (!isset($this->catalogTypes()[$type])) {
+            throw new \DomainException('Этот тип активов недоступен.');
+        }
+        $where = [
+            'id' => ['>', $after],
+            'entities_id' => Session::getActiveEntities(),
+            'is_deleted' => 0,
+            'is_template' => 0,
+        ];
+        if (is_int($room)) {
+            $this->room($room);
+            $where['locations_id'] = $room;
+        } elseif (is_array($room)) {
+            if (!$room) {
+                return [[], null];
+            }
+            $where['locations_id'] = $room;
+        }
+        if (is_subclass_of($type, \Glpi\Asset\Asset::class)) {
+            $where['assets_assetdefinitions_id'] = (int) $type::getDefinition()->getID();
+        }
+        if ($query !== '') {
+            $where['OR'] = [
+                'name' => ['LIKE', self::searchPattern($query)],
+            ];
+            foreach (['otherserial', 'serial'] as $field) {
+                if ($DB->fieldExists($type::getTable(), $field)) {
+                    $where['OR'][$field] = $query;
+                }
+            }
+            if (preg_match('/\A[1-9]\d{0,9}\z/', $query)) {
+                $where['OR']['id'] = (int) $query;
+            }
+        }
+        $assets = [];
+        $item = new $type();
+        $last = null;
+        $scanned = 0;
+        foreach ($DB->request(['FROM' => $type::getTable(), 'WHERE' => $where, 'ORDER' => ['id'], 'LIMIT' => 60]) as $row) {
+            $last = (int) $row['id'];
+            $scanned++;
+            if ($item->can($last, READ)) {
+                $assets[$last] = plugin_mobilescan_text($row['name'] ?? '') ?: ('ID ' . $last);
+                if (count($assets) > $limit) {
+                    array_pop($assets);
+                    return [$assets, array_key_last($assets)];
+                }
+            }
+        }
+        return [$assets, $scanned === 60 ? $last : null];
+    }
+
+    public function locationAssets(string $query, ?int $room, int $typeIndex, int $after): array
+    {
+        $locations = [];
+        if ($room !== null) {
+            $locations[$room] = $this->room($room);
+        } else {
+            for ($offset = 0; ; $offset += 100) {
+                $page = $this->rooms($offset, 100, $query);
+                $locations += $page;
+                if (count($page) < 100) {
+                    break;
+                }
+            }
+        }
+        $types = array_keys($this->catalogTypes());
+        $results = [];
+        for ($index = $typeIndex; $index < count($types); $index++) {
+            $type = $types[$index];
+            [$assets, $next] = $this->catalogPage($type, $index === $typeIndex ? $after : 0,
+                array_keys($locations), '', 8 - count($results));
+            foreach ($assets as $id => $name) {
+                $results[] = ['type' => $type, 'id' => $id, 'name' => $name];
+            }
+            if ($next !== null) {
+                return [$results, [$index, $next], count($locations)];
+            }
+            if (count($results) === 8) {
+                return [$results, isset($types[$index + 1]) ? [$index + 1, 0] : null, count($locations)];
+            }
+        }
+        return [$results, null, count($locations)];
+    }
+
+    public function catalogAsset(string $type, int $id): array
+    {
+        if (!isset($this->catalogTypes()[$type])) {
+            throw new \DomainException('Этот тип активов недоступен.');
+        }
+        $item = plugin_mobilescan_load($type, $id, false, false);
+        return plugin_mobilescan_pack($type, $item->fields, $this->types);
+    }
+
+    public function canEdit(string $type, int $id): bool
+    {
+        try {
+            $this->editable($type, $id);
+            return true;
+        } catch (\PluginMobilescanError | \DomainException) {
+            return false;
+        }
+    }
+
+    private function editable(string $type, int $id): object
+    {
+        if (!isset($this->types[$type])) {
+            throw new \DomainException('Тип актива недоступен.');
+        }
+        return plugin_mobilescan_load($type, $id, true, false);
+    }
+
+    public function labelDraft(string $type, int $id): array
+    {
+        $item = $this->editable($type, $id);
+        $values = plugin_mobilescan_labels_get($type, $id);
+        $values['number'] = (string) ($item->fields['otherserial'] ?? '');
+        return ['type' => $type, 'id' => $id, 'name' => plugin_mobilescan_text($item->fields['name'] ?? ''),
+            'original' => $values, 'values' => $values, 'has_number' => array_key_exists('otherserial', $item->fields)];
+    }
+
+    public function saveLabel(array $draft, string $event): void
+    {
+        $this->editable($draft['type'], $draft['id']);
+        $old = $draft['original'];
+        $new = $draft['values'];
+        $numberChanged = $new['number'] !== $old['number'];
+        plugin_mobilescan_submit([
+            'user' => $this->account['glpi_user'],
+            'type' => $draft['type'],
+            'id' => $draft['id'],
+            'uuid' => self::eventId('label:' . $event),
+            'code' => $numberChanged ? $new['number'] : '',
+            'old' => $old['number'],
+            'inventoryName' => $new['inventoryName'],
+            'oldInventoryName' => $old['inventoryName'],
+            'inventoryBarcode' => $new['inventoryBarcode'],
+            'oldInventoryBarcode' => $old['inventoryBarcode'],
+        ], $numberChanged ? 'save' : 'labels', plugin_mobilescan_types());
+    }
+
+    public function attachPhoto(array $draft, string $kind, string $bytes, string $event, string $directory): void
+    {
+        $this->editable($draft['type'], $draft['id']);
+        foreach ([GLPI_DOC_DIR, GLPI_TMP_DIR] as $storage) {
+            $free = disk_free_space($storage);
+            if ($free === false || $free < 512 * 1024 * 1024) {
+                throw new \DomainException('На сервере осталось мало места. Фото не прикреплено.');
+            }
+        }
+        require_once \Plugin::getPhpDir('mobilescan') . '/inc/photos.php';
+        $image = @imagecreatefromstring($bytes);
+        if (!$image) {
+            throw new \DomainException('Не удалось прочитать изображение.');
+        }
+        $scale = min(1, 2400 / max(imagesx($image), imagesy($image)));
+        $width = max(1, (int) round(imagesx($image) * $scale));
+        $height = max(1, (int) round(imagesy($image) * $scale));
+        $jpeg = imagecreatetruecolor($width, $height);
+        imagefill($jpeg, 0, 0, imagecolorallocate($jpeg, 255, 255, 255));
+        imagecopyresampled($jpeg, $image, 0, 0, 0, 0, $width, $height, imagesx($image), imagesy($image));
+        unset($image);
+        $path = tempnam($directory, 'attachment-');
+        if ($path === false) {
+            throw new \RuntimeException('Cannot stage MAX attachment');
+        }
+        try {
+            foreach ([85, 70, 55] as $quality) {
+                if (!imagejpeg($jpeg, $path, $quality)) {
+                    throw new \RuntimeException('Cannot encode MAX attachment');
+                }
+                clearstatcache(true, $path);
+                if (filesize($path) <= 2_000_000) {
+                    plugin_mobilescan_photo([
+                        'user' => $this->account['glpi_user'],
+                        'type' => $draft['type'],
+                        'id' => $draft['id'],
+                        'kind' => $kind,
+                        'uuid' => self::eventId('photo:' . $event),
+                    ], $path);
+                    return;
+                }
+            }
+            throw new \DomainException('Фото слишком большое. Пришлите снимок меньшего размера.');
+        } finally {
+            unlink($path);
+        }
+    }
+
+    private static function eventId(string $key): string
+    {
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(substr(hash('sha256', $key), 0, 32), 4));
+    }
+
+    public function recordUnknown(array $run, string $code, string $event): void
+    {
+        $location = new Location();
+        $name = $this->room($run['room']);
+        $location->getFromDB($run['room']);
+        $hash = hash('sha256', $run['uuid'] . ':unknown:' . $event);
+        plugin_mobilescan_submit([
+            'user' => $this->account['glpi_user'],
+            'code' => $code,
+            'uuid' => vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(substr($hash, 0, 32), 4)),
+            'run' => $run['uuid'],
+            'runName' => $name,
+            'entities_id' => (int) $location->fields['entities_id'],
+        ], 'unknown', $this->types);
+    }
+
+    public function find(string $code, ?int $room, string $by = 'either'): array
+    {
+        global $DB;
+        if ($code === '' || mb_strlen($code) > 255 || preg_match('/[\x00-\x1f\x7f]/u', $code)) {
+            throw new \DomainException('Введите один номер длиной до 255 символов.');
+        }
+        $assets = [];
+        $entities = Session::getActiveEntities();
+        $labels = in_array($by, ['number', 'identity'], true) ? []
+            : plugin_mobilescan_barcode_matches($code, $this->types);
+        $labelIds = [];
+        foreach ($labels as $row) {
+            $labelIds[$row['itemtype']][] = (int) $row['items_id'];
+        }
+
+        foreach ($this->types as $type => $label) {
+            $table = $type::getTable();
+            $matches = [];
+            if ($by !== 'barcode' && $DB->fieldExists($table, 'otherserial')) {
+                $matches[] = ['otherserial' => $code];
+            }
+            if ($by === 'identity' && $DB->fieldExists($table, 'serial')) {
+                $matches[] = ['serial' => $code];
+            }
+            if (!empty($labelIds[$type])) {
+                $matches[] = ['id' => $labelIds[$type]];
+            }
+            if (!$matches || !$DB->fieldExists($table, 'locations_id')) {
+                continue;
+            }
+            $where = ['entities_id' => $entities, 'OR' => $matches];
+            if ($room !== null) {
+                $where['locations_id'] = $room;
+            }
+            foreach ($DB->request([
+                'FROM' => $table,
+                'WHERE' => $where,
+                'ORDER' => 'id',
+            ]) as $row) {
+                try {
+                    $item = plugin_mobilescan_load($type, (int) $row['id']);
+                } catch (\PluginMobilescanError $error) {
+                    if ($error->status !== 403) {
+                        throw $error;
+                    }
+                    continue;
+                }
+                if ($room !== null && (int) $item->fields['locations_id'] !== $room) {
+                    continue;
+                }
+                $assets[] = [
+                    'type' => $type,
+                    'id' => (int) $item->getID(),
+                    'label' => $label,
+                    'name' => plugin_mobilescan_text($item->fields['name']),
+                    'number' => (string) $item->fields['otherserial'],
+                    'serial' => (string) ($item->fields['serial'] ?? ''),
+                    'barcode' => plugin_mobilescan_labels_get($type, (int) $item->getID())['inventoryBarcode'],
+                    'code' => $code,
+                ];
+                if (count($assets) === 11) {
+                    return $assets;
+                }
+            }
+        }
+        return $assets;
+    }
+
+    public function mark(array $run, array $asset): void
+    {
+        if (!isset($this->types[$asset['type']])) {
+            throw new \DomainException('Тип актива недоступен.');
+        }
+        $item = plugin_mobilescan_load($asset['type'], $asset['id']);
+        if ((int) $item->fields['locations_id'] !== $run['room']) {
+            throw new \DomainException('Кабинет актива изменился. Найдите актив заново.');
+        }
+        if (isset($asset['number']) && $asset['number'] !== (string) $item->fields['otherserial']) {
+            throw new \DomainException('Инвентарный номер изменился. Найдите актив заново.');
+        }
+        if (isset($asset['serial']) && $asset['serial'] !== (string) ($item->fields['serial'] ?? '')) {
+            throw new \DomainException('Серийный номер изменился. Найдите актив заново.');
+        }
+        if (isset($asset['photo_barcode'])) {
+            $barcode = $asset['photo_barcode'];
+            if (plugin_mobilescan_labels_get($asset['type'], $asset['id'])['inventoryBarcode'] !== $barcode
+                || $this->barcodeConflict($barcode, $asset)
+            ) {
+                throw new \DomainException('Штрихкод в GLPI изменился или связан с другой карточкой. Проверьте наклейку и найдите актив заново.');
+            }
+        }
+        $hash = hash('sha256', $run['uuid'] . ':' . $asset['type'] . ':' . $asset['id']);
+        $uuid = vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(substr($hash, 0, 32), 4));
+        plugin_mobilescan_submit([
+            'user' => $this->account['glpi_user'],
+            'type' => $asset['type'],
+            'id' => $asset['id'],
+            'code' => '',
+            'uuid' => $uuid,
+            'run' => $run['uuid'],
+            'runName' => $this->room($run['room']),
+        ], 'presence', $this->types);
+    }
+
+    public function barcodeConflict(string $barcode, array $asset): bool
+    {
+        foreach ($this->find($barcode, null, 'barcode') as $match) {
+            if ($match['type'] !== $asset['type'] || $match['id'] !== $asset['id']) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function report(array $run): array
+    {
+        global $DB;
+        $scope = [
+            'users_id' => $this->account['glpi_user'],
+            'entities_id' => Session::getActiveEntities(),
+            'run_uuid' => $run['uuid'],
+        ];
+        return [
+            'present' => countElementsInTable('glpi_plugin_mobilescan_events', $scope + ['kind' => 'presence']),
+            'unknown' => countElementsInTable('glpi_plugin_mobilescan_events', $scope + ['kind' => 'unknown']),
+        ];
+    }
+
+    public function reportEntries(array $run, string $kind, int $offset): array
+    {
+        global $DB;
+        return iterator_to_array($DB->request([
+            'FROM' => 'glpi_plugin_mobilescan_events',
+            'WHERE' => ['kind' => $kind, 'users_id' => $this->account['glpi_user'],
+                'entities_id' => Session::getActiveEntities(), 'run_uuid' => $run['uuid']],
+            'ORDER' => ['id DESC'], 'LIMIT' => 9, 'START' => $offset,
+        ]), false);
+    }
+
+    public function assetHistory(string $type, int $id): array
+    {
+        global $DB;
+        if (!isset($this->catalogTypes()[$type])) {
+            throw new \DomainException('Этот тип активов недоступен.');
+        }
+        plugin_mobilescan_load($type, $id, false, false);
+        return iterator_to_array($DB->request([
+            'FROM' => 'glpi_plugin_mobilescan_events',
+            'WHERE' => ['itemtype' => $type, 'items_id' => $id, 'entities_id' => Session::getActiveEntities()],
+            'ORDER' => ['id DESC'], 'LIMIT' => 8,
+        ]), false);
+    }
+}
