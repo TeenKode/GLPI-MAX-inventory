@@ -179,7 +179,7 @@ final class LabelEditor
             if ($mode === 'all') {
                 try { $result = Labels::inspect($this->max->photo($url), $this->directory); }
                 catch (\DomainException | \RuntimeException $e) { return $this->view($draft,'Фото не удалось распознать. Попробуйте ещё раз.'); }
-                $names = array_values(array_filter(explode("\n", $result['text']), static fn(string $line): bool =>
+                $names = $result['names'] ?? array_values(array_filter(explode("\n", $result['text']), static fn(string $line): bool =>
                     preg_match('/\pL/u',$line) && !preg_match('/\A(?:инв\b|инвентарн|inventory)/iu',$line)));
                 $draft['bulk_ocr'] = [
                     'number'=>array_slice($result['labelled_numbers'] ?: $result['numbers'],0,6),
@@ -201,7 +201,7 @@ final class LabelEditor
                 $choices = match ($field) {
                     'number' => $result['numbers'],
                     'inventoryBarcode' => $result['barcodes'],
-                    default => array_values(array_filter(explode("\n", $result['text']), static fn(string $line): bool =>
+                    default => $result['names'] ?? array_values(array_filter(explode("\n", $result['text']), static fn(string $line): bool =>
                         preg_match('/\pL/u', $line) && !preg_match('/\A(?:инв\b|инвентарн|inventory)/iu', $line))),
                 };
                 $draft['choices'] = array_slice($choices, 0, 6);

@@ -23,7 +23,7 @@ try {
     ) {
         throw new RuntimeException('Check CA bundle, state directory and GLPI root');
     }
-    foreach (['curl', 'mbstring'] as $extension) {
+    foreach (['curl', 'mbstring', 'gd'] as $extension) {
         if (!extension_loaded($extension)) {
             throw new RuntimeException('Missing PHP extension: ' . $extension);
         }
@@ -32,6 +32,11 @@ try {
         if (!is_executable($program)) {
             throw new RuntimeException('Missing executable: ' . $program);
         }
+    }
+    $languages=[];
+    exec('/usr/bin/timeout -k 1 5 /usr/bin/tesseract --list-langs 2>/dev/null',$languages,$langStatus);
+    if ($langStatus!==0 || !in_array('rus',$languages,true) || !in_array('eng',$languages,true)) {
+        throw new RuntimeException('Missing Tesseract rus/eng language data');
     }
     $directory = rtrim($config['state_directory'], '/');
     $lock = fopen("$directory/worker.lock", 'c');
@@ -50,8 +55,8 @@ try {
     if (!Plugin::isPluginActive('mobilescan')) {
         throw new RuntimeException('Activate GLPI Inventory in GLPI');
     }
-    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.8.4', '<')) {
-        throw new RuntimeException('GLPI Inventory 0.8.4 requires active Fields');
+    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.9.0', '<')) {
+        throw new RuntimeException('GLPI Inventory 0.9.0 requires active Fields');
     }
     require_once Plugin::getPhpDir('mobilescan') . '/inc/service.php';
     foreach (['Max', 'Inventory', 'Labels', 'LabelEditor', 'Dialog', 'Settings'] as $class) {
@@ -114,7 +119,7 @@ try {
         throw new RuntimeException('State directory belongs to a different MAX bot');
     }
     $state['bot'] = $me;
-    fwrite(STDOUT, "GLPI Inventory 0.8.4 MAX ready\n");
+    fwrite(STDOUT, "GLPI Inventory 0.9.0 MAX ready\n");
     if (in_array('--check', $argv, true)) {
         exit(0);
     }

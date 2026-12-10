@@ -1,4 +1,4 @@
-# GLPI Inventory 0.8.4
+# GLPI Inventory 0.9.0
 
 GLPI 12 / Fields 1.25.1. Unified web scanner + MAX polling worker; installation directory remains `mobilescan`. The former `maxinventory` plugin is deactivated and backed up. No uninstall or database-table removal. Existing MAX config, cursor and service are preserved. A systemd override points the existing service to the merged worker. The installer copies the old encrypted config into the new secured context without removing the old copy.
 
@@ -25,3 +25,7 @@ OCR в MAX и веб-сканере по умолчанию сохраняет �
 ## 0.8.4
 
 После сохранения распознанных реквизитов MAX задаёт отдельный вопрос о прикреплении фотографии. При отказе ссылка удаляется; при согласии используется уже отправленная наклейка. Даже если реквизиты не изменились, можно завершить заполнение и ответить на вопрос.
+
+## 0.9.0
+
+Серверное OCR MAX: независимые проходы 0°, 90°, 180° и 270°, резервные наклонные повороты, TSV-оценка уверенности, приоритет подписанных номеров, сохранение букв и ведущих нулей. Проверка GD и языков при запуске. Синтетические тесты реального Tesseract; ручное подтверждение и политика хранения фото без изменений.
