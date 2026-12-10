@@ -51,14 +51,23 @@ final class Labels
             $passes=[];
             // Every cardinal rotation gets its own bounded attempt. No cropping or
             // low-confidence match is allowed to consume the rotation budget first.
+            $focusedDone=false;
             foreach ([0,90,180,270] as $angle) {
                 $passes[]=self::pass($image,$path,$angle,11,5);
                 if($fast && self::complete($passes,$codes)){break;}
+                if($fast && $angle===0 && count($codes)===1){
+                    // On wide equipment photos a barcode is often already
+                    // decoded, but the inventory number is tiny. Try the
+                    // focused label before three more whole-image rotations.
+                    $passes=array_merge($passes,self::focusedPasses($image,$path,$codes));
+                    $focusedDone=true;
+                    if(self::complete($passes,$codes)){break;}
+                }
             }
             // Locate the parallel bars geometrically; ZBar remains the only
             // source of decoded barcode values. The geometry also works when
             // the bars are visible but their checksum cannot be decoded.
-            if(!$fast||!self::complete($passes,$codes)){
+            if(!$focusedDone&&(!$fast||!self::complete($passes,$codes))){
                 $focused=self::focusedPasses($image,$path,$fast?$codes:[]);
                 $passes=array_merge($passes,$focused);
             }

@@ -17,12 +17,18 @@ final class Inventory
     public function divisions(int $offset=0,int $limit=9): array
     {
         global $DB;
-        $out=[];
+        $out=[];$rows=[];$parents=[];
         foreach($DB->request(['FROM'=>'glpi_locations','WHERE'=>['entities_id'=>Session::getActiveEntities()],
-            'ORDER'=>['completename','id'],'START'=>$offset,'LIMIT'=>$limit]) as $r){
-            $out[(int)$r['id']]=plugin_mobilescan_text($r['completename']?:$r['name']);
+            'ORDER'=>['completename','id']]) as $r){
+            $rows[(int)$r['id']]=$r;$parents[(int)$r['locations_id']]=true;
         }
-        return $out;
+        // Show containers/branches and standalone roots, not every room.
+        foreach($rows as $id=>$r){
+            if(isset($parents[$id])||!isset($rows[(int)$r['locations_id']])){
+                $out[$id]=plugin_mobilescan_text($r['completename']?:$r['name']);
+            }
+        }
+        return array_slice($out,$offset,$limit,true);
     }
 
     public function selectDivision(int $id): string
