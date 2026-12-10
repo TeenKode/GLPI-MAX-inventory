@@ -248,6 +248,20 @@ final class Dialog
         return ($filled?'✓ ':'○ ').$a['typeLabel'].' · '.$a['name'].' · ID '.$a['id'];
     }
 
+    private function workplaceHosts(Inventory $inventory,array &$run): array
+    {
+        $h=&$run['workplace_hosts'];
+        $hosts=array_values(array_filter($inventory->connections($h['type'],$h['id']),static fn($a)=>$a['type']==='Computer'));
+        $h['page']=min($h['page'],max(0,(int)ceil(count($hosts)/8)-1));$page=$h['page'];$rows=[];
+        foreach(array_slice($hosts,$page*8,8) as $a){$rows[]=[[self::connectionCaption($a),'/workplace-host-open '.$a['id'],'💻']];}
+        $nav=[];
+        if($page>0){$nav[]=['Предыдущая страница','/workplace-host-page '.($page-1)];}
+        if(count($hosts)>($page+1)*8){$nav[]=['Следующая страница','/workplace-host-page '.($page+1)];}
+        if($nav){$rows[]=$nav;}
+        $rows[]=[['Назад','/workplace-host-back']];
+        return $this->screen('Выберите компьютер рабочего места. Страница '.($page+1).' из '.max(1,(int)ceil(count($hosts)/8)),$rows);
+    }
+
     private function workplaceAssets(Inventory $inventory,array $run): array
     {
         $w=$run['workplace'];$source=$inventory->catalogAsset($w['type'],$w['id']);
@@ -279,7 +293,10 @@ final class Dialog
         if($page>0){$nav[]=['Предыдущая страница','/workplace-page '.($page-1)];}
         if(count($assets)>($page+1)*8){$nav[]=['Следующая страница','/workplace-page '.($page+1)];}
         if($nav){$rows[]=$nav;}
-        if($done<count($all)){$rows[]=[['Следующее имущество','/workplace-next','➡️']];}
+        $canNext=false;
+        foreach($all as $a){if(!isset($run['workplace_done'][$a['type'].':'.$a['id']])&&$inventory->canEdit($a['type'],$a['id'])){$canNext=true;break;}}
+        if($canNext){$rows[]=[['Следующее имущество','/workplace-next','➡️']];}
+        if($done>0){$rows[]=[['Сбросить отметки','/workplace-reset']];}
         $rows[]=[['Поиск имущества','/workplace-search','🔎']];
         if($w['query']!==''){$rows[]=[['Сбросить поиск','/workplace-clear']];}
         $rows[]=[['Назад','/workplace-back']];
@@ -300,7 +317,7 @@ final class Dialog
                 ]);
             }
             unset($run['editor'], $run['search_prompt'], $run['matches'], $run['choice'], $run['unknown'], $run['match_policy'],
-                $run['conn'], $run['conn_stack'], $run['workplace'], $run['workplace_active']);
+                $run['conn'], $run['conn_stack'], $run['workplace'], $run['workplace_active'], $run['workplace_hosts'], $run['editor_return']);
         }
         if ($text === '/start' || $text === '/help') {
             $run['mode'] = 'home';
@@ -374,6 +391,25 @@ final class Dialog
             $run['catalog_return']='/conn-parent';
             return $this->handle(['text'=>'/catalog-asset '.$m[1].' '.$m[2],'mid'=>$message['mid']],$inventory,$run);
         }
+        if ($text==='/workplace-host-back' && isset($run['workplace_hosts'])) {
+            $h=$run['workplace_hosts'];unset($run['workplace_hosts'],$run['editor_return']);
+            $run['catalog_return']=$h['back'];
+            return $this->handle(['text'=>'/catalog-asset '.$h['type'].' '.$h['id'],'mid'=>$message['mid']],$inventory,$run);
+        }
+        if (isset($run['workplace_hosts']) && preg_match('/\A\/workplace-host-page (\d{1,6})\z/',$text,$m)) {
+            $run['workplace_hosts']['page']=(int)$m[1];
+            return $this->workplaceHosts($inventory,$run);
+        }
+        if (isset($run['workplace_hosts']) && preg_match('/\A\/workplace-host-open ([1-9]\d{0,9})\z/',$text,$m)) {
+            $h=$run['workplace_hosts'];$allowed=false;
+            foreach($inventory->connections($h['type'],$h['id']) as $a){
+                if($a['type']==='Computer'&&$a['id']===(int)$m[1]){$allowed=true;break;}
+            }
+            if(!$allowed){return $this->workplaceHosts($inventory,$run);}
+            $run['workplace']=['type'=>'Computer','id'=>(int)$m[1],'page'=>0,'query'=>'','back'=>$h['back'],'sourceType'=>$h['type'],'sourceId'=>$h['id']];
+            unset($run['workplace_hosts'],$run['workplace_active'],$run['editor_return'],$run['search_prompt']);
+            return $this->workplaceList($inventory,$run);
+        }
         if (preg_match('/\A\/workplace (\S+) ([1-9]\d{0,9})\z/',$text,$m)) {
             $source=$inventory->catalogAsset($m[1],(int)$m[2]);
             $linked=$inventory->connections($m[1],(int)$m[2]);
@@ -381,9 +417,9 @@ final class Dialog
             if($source['type']!=='Computer'){
                 $hosts=array_values(array_filter($linked,static fn($a)=>$a['type']==='Computer'));
                 if(count($hosts)>1){
-                    $rows=[];foreach($hosts as $host){$rows[]=[[$host['name'],'/workplace Computer '.$host['id'],'💻']];}
-                    $rows[]=[['Назад','/catalog-asset '.$m[1].' '.$m[2]]];
-                    return $this->screen('Выберите компьютер рабочего места.',$rows);
+                    $run['workplace_hosts']=['type'=>$m[1],'id'=>(int)$m[2],'page'=>0,'back'=>$run['editor_return']??$run['catalog_return']??'/search-menu'];
+                    unset($run['editor_return'],$run['search_prompt']);
+                    return $this->workplaceHosts($inventory,$run);
                 }
                 if(count($hosts)===1){$source=$hosts[0];}
             }
@@ -401,6 +437,10 @@ final class Dialog
         if($text==='/workplace-search' && isset($run['workplace'])){
             $run['search_prompt']='workplace';
             return $this->screen('Введите название или реквизиты имущества.',[[['Назад','/workplace-list']]]);
+        }
+        if($text==='/workplace-reset' && isset($run['workplace'])){
+            foreach($this->workplaceAssets($inventory,$run) as $a){unset($run['workplace_done'][$a['type'].':'.$a['id']]);}
+            return $this->workplaceList($inventory,$run,'Отметки обработки сброшены. Данные GLPI не изменены.');
         }
         if($text==='/workplace-clear' && isset($run['workplace'])){
             $run['workplace']['query']='';$run['workplace']['page']=0;

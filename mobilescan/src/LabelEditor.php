@@ -37,7 +37,7 @@ final class LabelEditor
             [, $action, $revision] = $parts;
             $argument = $parts[3] ?? '';
             if ($revision !== $draft['revision']) {
-                return $this->view($draft, '⌛ Эта кнопка устарела. Проверьте текущий черновик.');
+                return !empty($draft['ocr_prompt'])?$this->photoQuestion($draft):$this->view($draft, '⌛ Эта кнопка устарела. Проверьте текущий черновик.');
             }
             if ($action === 'skip-ocr' && !empty($draft['ocr_prompt'])) {
                 return $this->finish($run,'✅ Реквизиты сохранены. Фото не прикреплено.');
