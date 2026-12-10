@@ -1,7 +1,7 @@
 name: Build and publish GLPI Inventory
 on:
   push:
-    branches: [main, 'feature/unified-0.7.0']
+    branches: [main, 'feature/**']
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -39,8 +39,15 @@ jobs:
           find mobilescan/public -maxdepth 1 -name '*.js' -print0 | xargs -0 -n1 node --check
           bash -n install.sh
           bash -n tools/fetch-vendor.sh
+      - name: Test MAX menu and editor scenarios
+        run: php tests/bot-dialog.php
       - name: Restore and verify pinned offline dependencies
         run: bash tools/fetch-vendor.sh
+      - name: Rebuild complete application checksum manifest
+        run: |
+          cd mobilescan
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
       - name: Build installable archive
         env:
           VERSION: ${{ steps.version.outputs.version }}
