@@ -51,20 +51,29 @@ final class Labels
             foreach ([0,90,180,270] as $angle) {
                 $passes[]=self::pass($image,$path,$angle,11,5);
             }
+            // Locate the parallel bars geometrically; ZBar remains the only
+            // source of decoded barcode values. The geometry also works when
+            // the bars are visible but their checksum cannot be decoded.
+            $focused=self::focusedPasses($image,$path);
+            $passes=array_merge($passes,$focused);
             $best=self::best($passes);
             // Sparse text is appropriate for a whole label in a photograph.
             // A block pass on the best orientation often recovers a missing name.
-            $passes[]=self::pass($image,$path,$best['angle']??0,6,5,true);
+            $passes[]=self::pass($image,$path,$best['angle']??0,6,5,true,2);
             $best=self::best($passes);
-            if (!$best || !$best['strong']) {
+            if (!$best || !$best['strong'] || !$best['names']) {
+                $passes[]=self::pass($image,$path,$best['angle']??0,11,5,true,1);
+                $best=self::best($passes);
+            }
+            if (!$best || !$best['strong'] || !$best['names']) {
                 // Oblique labels: diagonal rotations and a small skew correction.
                 // Independent per-pass limits keep a bad orientation from starving
                 // the remaining ones; skip optional work after a strong candidate.
                 $seed=$best['angle']??0;
                 foreach ([($seed+15)%360,($seed+345)%360,45,135,225,315] as $angle) {
-                    $passes[]=self::pass($image,$path,$angle,11,3,true);
+                    $passes[]=self::pass($image,$path,$angle,11,3,true,2);
                     $best=self::best($passes);
-                    if ($best && $best['strong']) { break; }
+                    if ($best && $best['strong'] && $best['names']) { break; }
                 }
             }
             $best=self::best($passes);
@@ -104,26 +113,151 @@ final class Labels
         }
     }
 
-    private static function pass(\GdImage $image,string $path,int $angle,int $psm,int $seconds,bool $contrast=false): ?array
+    private static function pass(\GdImage $image,string $path,int $angle,int $psm,int $seconds,bool $contrast=false,int $threshold=0): ?array
     {
         // Copy before filtering so the next pass always starts from the original.
         $variant=($angle!==0 || $contrast) ? imagerotate($image,$angle,0xffffff) : $image;
         if (!$variant) { return null; }
         if ($contrast) {
-            imagefilter($variant,IMG_FILTER_GRAYSCALE);
-            imagefilter($variant,IMG_FILTER_CONTRAST,-20);
+            self::normalize($variant);
         }
         if (!imagejpeg($variant,$path,95)) { throw new \RuntimeException('Cannot stage OCR variant'); }
         unset($variant);
         $out=[];
         exec('OMP_THREAD_LIMIT=1 /usr/bin/timeout -k 1 '.$seconds.' /usr/bin/tesseract '.escapeshellarg($path)
-            .' stdout -l rus+eng --oem 1 --psm '.$psm.' tsv 2>/dev/null',$out,$status);
+            .' stdout -l rus+eng --oem 1 --psm '.$psm.' -c thresholding_method='.$threshold.' tsv 2>/dev/null',$out,$status);
         if ($status!==0) {
             error_log('GLPI OCR: Tesseract exit '.$status.' rotation='.$angle.' psm='.$psm);
             return null;
         }
         $rows=self::parseTsv($out);
         return self::analyse($rows)+['angle'=>$angle];
+    }
+
+    // Estimate robust luminance percentiles on a bounded sample. Stretch only
+    // the usable range, then lighten dark frames. Sauvola/Adaptive Otsu handle
+    // remaining local differences in illumination without inventing characters.
+    private static function normalize(\GdImage $image): void
+    {
+        imagefilter($image,IMG_FILTER_GRAYSCALE);
+        $w=imagesx($image);$h=imagesy($image);$hist=array_fill(0,256,0);
+        $step=max(1,(int)sqrt($w*$h/12000));$n=0;
+        for($y=0;$y<$h;$y+=$step) {
+            for($x=0;$x<$w;$x+=$step) {
+                $hist[imagecolorat($image,$x,$y)&255]++;$n++;
+            }
+        }
+        $sum=0;$lo=0;$hi=255;
+        foreach($hist as $v=>$count){$sum+=$count;if($sum>=$n*.03){$lo=$v;break;}}
+        $sum=0;
+        for($v=255;$v>=0;$v--){$sum+=$hist[$v];if($sum>=$n*.03){$hi=$v;break;}}
+        if($hi<150) { imagegammacorrect($image,1.0,1.7); }
+        if($hi-$lo<150 && $hi-$lo>=20) { imagefilter($image,IMG_FILTER_CONTRAST,-22); }
+    }
+
+    // Find barcode-like runs of alternating edges in horizontal scanlines.
+    // Track consistent spans over adjacent rows; short text lines cannot
+    // ordinarily satisfy the vertical persistence constraint.
+    private static function barRegions(\GdImage $image): array
+    {
+        $w=imagesx($image);$h=imagesy($image);
+        $step=max(2,(int)ceil($h/480));$gap=max(9,(int)ceil($w/45));
+        $tracks=[];$done=[];
+        for($y=0;$y<$h;$y+=$step) {
+            $runs=[];$first=-1;$last=-1;$count=0;
+            $prev=(imagecolorat($image,0,$y)>>8)&255;
+            for($x=1;$x<$w;$x++){
+                $v=(imagecolorat($image,$x,$y)>>8)&255;
+                if(abs($v-$prev)>=18){
+                    if($last>=0 && $x-$last>$gap){
+                        if($count>=27&&$last-$first>=45&&$count>=($last-$first)*.10){$runs[]=[$first,$last,$count];}
+                        $first=-1;$count=0;
+                    }
+                    if($first<0){$first=$x;}
+                    $last=$x;$count++;
+                }
+                $prev=$v;
+            }
+            if($first>=0&&$count>=27&&$last-$first>=45&&$count>=($last-$first)*.10){$runs[]=[$first,$last,$count];}
+            foreach($tracks as $k=>$t){
+                if($y-$t['last']>$step*2){$done[]=$t;unset($tracks[$k]);}
+            }
+            foreach(array_slice($runs,0,24) as [$left,$right,$edges]){
+                $found=false;
+                foreach($tracks as $k=>$t){
+                    $overlap=min($right,$t['right'])-max($left,$t['left']);
+                    $span=max($right-$left,$t['right']-$t['left']);
+                    if($overlap<$span*.65||$t['last']===$y){continue;}
+                    $tracks[$k]['left']=min($left,$t['left']);
+                    $tracks[$k]['right']=max($right,$t['right']);
+                    $tracks[$k]['last']=$y;$tracks[$k]['rows']++;
+                    $tracks[$k]['edges']+=$edges;$found=true;break;
+                }
+                if(!$found&&count($tracks)<48){$tracks[]=['left'=>$left,'right'=>$right,'top'=>$y,'last'=>$y,'rows'=>1,'edges'=>$edges];}
+            }
+        }
+        $done=array_merge($done,array_values($tracks));$regions=[];
+        foreach($done as $t){
+            $width=$t['right']-$t['left'];$height=$t['last']-$t['top']+$step;
+            if($t['rows']<5||$height<$width*.10||$height>$width*.95||$width>$w*.98){continue;}
+            $t['rank']=$t['rows']*min(150,$t['edges']/$t['rows']);
+            $regions[]=$t;
+        }
+        usort($regions,static fn($a,$b)=>$b['rank']<=>$a['rank']);
+        return array_slice($regions,0,2);
+    }
+
+    private static function focusedPasses(\GdImage $image,string $path): array
+    {
+        $passes=[];$regions=[];
+        // Only two orthogonal axes are needed to locate bars; OCR checks the
+        // text on both sides to distinguish upright from upside down.
+        foreach([0,90] as $angle){
+            $frame=$angle===0?$image:imagerotate($image,$angle,0xffffff);
+            if(!$frame){continue;}
+            foreach(self::barRegions($frame) as $bar){$regions[]=$bar+['angle'=>$angle];}
+            unset($frame);
+        }
+        usort($regions,static fn($a,$b)=>$b['rank']<=>$a['rank']);
+        foreach(array_slice($regions,0,2) as $bar){
+            $angle=$bar['angle'];
+            $frame=$angle===0?$image:imagerotate($image,$angle,0xffffff);
+            if(!$frame){continue;}
+            $w=imagesx($frame);$h=imagesy($frame);$span=$bar['right']-$bar['left'];
+            $x=max(0,(int)floor($bar['left']-.30*$span));
+            $right=min($w,(int)ceil($bar['right']+.30*$span));
+            foreach([false,true] as $reverse){
+                $y=$reverse?max(0,(int)floor($bar['last']-.015*$span)):max(0,(int)floor($bar['top']-.48*$span));
+                $bottom=$reverse?min($h,(int)ceil($bar['last']+.48*$span)):min($h,(int)ceil($bar['top']+.015*$span));
+                if($bottom-$y<15||$right-$x<45){continue;}
+                $crop=imagecrop($frame,['x'=>$x,'y'=>$y,'width'=>$right-$x,'height'=>$bottom-$y]);
+                if(!$crop){continue;}
+                $scale=min(3,1800/imagesx($crop),sqrt(1500000/(imagesx($crop)*imagesy($crop))));
+                if($scale>1.05){
+                    $scaled=imagescale($crop,(int)(imagesx($crop)*$scale),(int)(imagesy($crop)*$scale),IMG_BICUBIC_FIXED);
+                    if($scaled){$crop=$scaled;unset($scaled);}
+                }
+                $p=self::pass($crop,$path,$reverse?180:0,6,4,true,2);
+                if($p!==null){
+                    $p['angle']=($angle+($reverse?180:0))%360;
+                    if($p['strong']&&$p['names']){$p['score']+=120;}
+                    $passes[]=$p;
+                }
+                // A second threshold is useful when local Sauvola loses thin
+                // strokes. Never repeat indefinitely.
+                if($p===null||!$p['strong']||!$p['names']){
+                    $p=self::pass($crop,$path,$reverse?180:0,11,3,true,1);
+                    if($p!==null){
+                        $p['angle']=($angle+($reverse?180:0))%360;
+                        if($p['strong']&&$p['names']){$p['score']+=120;}
+                        $passes[]=$p;
+                    }
+                }
+                unset($crop);
+            }
+            unset($frame);
+        }
+        return $passes;
     }
 
     // Tesseract TSV word rows carry bounding boxes and individual confidence.

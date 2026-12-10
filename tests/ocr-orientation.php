@@ -29,6 +29,47 @@ try {
         printf("Angle %d: %.2fs, correction %d\n",$angle,microtime(true)-$start,$result['rotation']);
         unset($variant,$bytes);
     }
+    // A small label in a larger equipment photo, with synthetic EAN-13 bars.
+    $fixture=imagecreatetruecolor(1600,1200);
+    $bg=imagecolorallocate($fixture,140,140,140);
+    $paper=imagecolorallocate($fixture,240,240,240);
+    $ink=imagecolorallocate($fixture,14,14,14);
+    imagefill($fixture,0,0,$bg);
+    imagefilledrectangle($fixture,770,460,1460,890,$paper);
+    imagettftext($fixture,21,0,795,505,$ink,$font,'Ноутбук для персонала');
+    imagettftext($fixture,20,0,890,548,$ink,$font,'Код 00-777777');
+    imagettftext($fixture,23,0,915,595,$ink,$font,'Инв. № 00123456');
+    $left=['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+    $right=array_map(static fn($s)=>strtr($s,'01','10'),$left);
+    $parity='LGGLLG';$code='5901234123457';$bits='101';
+    for($i=1;$i<=6;$i++){
+        $s=$left[(int)$code[$i]];
+        $bits.=$parity[$i-1]==='L'?$s:strrev(strtr($s,'01','10'));
+    }
+    $bits.='01010';
+    for($i=7;$i<=12;$i++){$bits.=$right[(int)$code[$i]];}
+    $bits.='101';
+    foreach(str_split($bits) as $i=>$bit){if($bit==='1'){imagefilledrectangle($fixture,830+$i*6,630,835+$i*6,815,$ink);}}
+    imagettftext($fixture,20,0,970,850,$ink,$font,$code);
+    foreach(['normal','dark','shadow','rotated-shadow'] as $condition){
+        $im=imagerotate($fixture,$condition==='rotated-shadow'?180:0,0xffffff);
+        if($condition==='dark'){imagefilter($im,IMG_FILTER_BRIGHTNESS,-100);}
+        if(str_contains($condition,'shadow')){
+            // Broad uneven shadow, preserving the dark strokes.
+            for($x=0;$x<imagesx($im);$x+=8){
+                $alpha=(int)(75+47*$x/imagesx($im));
+                $shade=imagecolorallocatealpha($im,0,0,0,$alpha);
+                imagefilledrectangle($im,$x,0,min($x+7,imagesx($im)-1),imagesy($im)-1,$shade);
+            }
+        }
+        ob_start();imagejpeg($im,null,90);$bytes=ob_get_clean();
+        $result=Labels::inspect($bytes,$dir);
+        check(in_array('00123456',$result['labelled_numbers'],true),'lighting '.$condition.': '.json_encode($result,JSON_UNESCAPED_UNICODE));
+        check(in_array('Ноутбук для персонала',$result['names'],true),'lighting name '.$condition.': '.json_encode($result,JSON_UNESCAPED_UNICODE));
+        check(count(glob($dir.'/*'))===0,'lighting OCR left temporary photos');
+        echo "Lighting $condition: passed\n";
+        unset($im,$bytes);
+    }
     // Parser-level check of mixed-script identifiers independently of font OCR.
     $method=new ReflectionMethod(Labels::class,'analyse');
     $r=$method->invoke(null,[
