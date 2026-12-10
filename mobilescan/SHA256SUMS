@@ -41,6 +41,5 @@ af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92  ./public/vendo
 71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4  ./public/vendor/orientation/ort-wasm-simd-threaded.wasm
 65e09376df69107e881b5c34d2d37aed333a366b6d941073ec518168e269b87d  ./public/vendor/orientation/ort.wasm.min.js
 d7cc8f69dd70bdcf3ac00c9ae572bf2acb9f4132ba379c72df842e4db918652d  ./public/vendor/zxing.js
-84af2ba0d3e54e31e02b7a4892c459198b13a0387bfe1eb9885e0cbd66fd2e69  ./src/Max.php
 7c58b1c838bf4850271cc7ada651ebe8dba8b21b8c11f4576e74aee340ee875e  ./src/Menu.php
 8ab53e1b80f8bba5c5247e318538bb1b3de789089fec182aed134943a25a0512  ./src/Settings.php

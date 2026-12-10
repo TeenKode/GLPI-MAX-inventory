@@ -2,6 +2,8 @@
 
 namespace GlpiPlugin\Maxinventory;
 
+require_once __DIR__.'/PhotoProgress.php';
+
 final class Max
 {
     private const API = 'https://platform-api2.max.ru';
@@ -10,9 +12,13 @@ final class Max
     {
     }
 
-    public function call(string $path, array $query = [], ?array $message = null, ?string $method = null): array
+    public function call(string $path, array $query = [], ?array $message = null, ?string $method = null, ?int $timeout = null): array
     {
         $curl = $this->connection(self::API . $path . '?' . http_build_query($query));
+        if($timeout!==null){
+            curl_setopt($curl,CURLOPT_TIMEOUT,$timeout);
+            curl_setopt($curl,CURLOPT_CONNECTTIMEOUT,min(2,$timeout));
+        }
         $headers = ['Authorization: ' . $this->token];
         if ($message !== null) {
             $headers[] = 'Content-Type: application/json';
@@ -31,6 +37,7 @@ final class Max
 
     public function photo(string $url): string
     {
+        PhotoProgress::tick('Загрузка фотографии');
         $parts = parse_url($url);
         $host = $parts['host'] ?? '';
         if (($parts['scheme'] ?? '') !== 'https'
@@ -51,7 +58,16 @@ final class Max
                     CURLOPT_PROXY => '',
                     CURLOPT_TIMEOUT => 15,
                 ]);
-                $bytes = $this->receive($curl, 8_000_000);
+                $cancelled=null;
+                curl_setopt($curl,CURLOPT_NOPROGRESS,false);
+                curl_setopt($curl,CURLOPT_XFERINFOFUNCTION,static function()use(&$cancelled):int{
+                    try{PhotoProgress::tick('Загрузка фотографии');}
+                    catch(\Throwable $e){$cancelled=$e;return 1;}
+                    return 0;
+                });
+                try{$bytes = $this->receive($curl, 8_000_000);}
+                finally{if($cancelled!==null){throw $cancelled;}}
+                PhotoProgress::tick('Подготовка фотографии');
                 $size = @getimagesizefromstring($bytes);
                 if (!$size || !in_array($size[2], [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP], true)
                     || $size[0] * $size[1] > 12_000_000

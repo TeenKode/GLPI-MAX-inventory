@@ -2,6 +2,8 @@
 
 namespace GlpiPlugin\Maxinventory;
 
+require_once __DIR__.'/PhotoProgress.php';
+
 final class Labels
 {
     private const MIN_ANCHOR_CONFIDENCE = 55.0;
@@ -24,6 +26,7 @@ final class Labels
             throw new \RuntimeException('Cannot allocate temporary photo');
         }
         try {
+            PhotoProgress::tick('Подготовка фотографии');
             $size = @getimagesizefromstring($bytes);
             if (!$size || $size[0]*$size[1]>12_000_000 || strlen($bytes)>8_000_000) {
                 throw new \DomainException('Пришлите фото размером до 12 Мп и 8 МБ.');
@@ -41,8 +44,8 @@ final class Labels
             }
             unset($bytes);
             if (!imagejpeg($image,$path,95)) { throw new \RuntimeException('Cannot stage OCR image'); }
-            $barcodes=[];
-            exec('/usr/bin/timeout -k 1 5 /usr/bin/zbarimg --quiet --raw '.escapeshellarg($path).' 2>/dev/null',$barcodes,$barcodeStatus);
+            $barcodes=[];$barcodeStatus=-1;
+            PhotoProgress::execute(['/usr/bin/timeout','-k','1','5','/usr/bin/zbarimg','--quiet','--raw',$path],$barcodes,$barcodeStatus,'Поиск штрихкода');
             if (!in_array($barcodeStatus,[0,4],true)) { error_log('GLPI OCR: ZBar exit '.$barcodeStatus); }
             $codes=self::values($barcodeStatus===0?$barcodes:[]);
             $passes=[];
@@ -115,6 +118,7 @@ final class Labels
 
     private static function pass(\GdImage $image,string $path,int $angle,int $psm,int $seconds,bool $contrast=false,int $threshold=0): ?array
     {
+        PhotoProgress::tick($contrast?'Коррекция освещения':'Проверка ориентации');
         // Copy before filtering so the next pass always starts from the original.
         $variant=($angle!==0 || $contrast) ? imagerotate($image,$angle,0xffffff) : $image;
         if (!$variant) { return null; }
@@ -123,9 +127,10 @@ final class Labels
         }
         if (!imagejpeg($variant,$path,95)) { throw new \RuntimeException('Cannot stage OCR variant'); }
         unset($variant);
-        $out=[];
-        exec('OMP_THREAD_LIMIT=1 /usr/bin/timeout -k 1 '.$seconds.' /usr/bin/tesseract '.escapeshellarg($path)
-            .' stdout -l rus+eng --oem 1 --psm '.$psm.' -c thresholding_method='.$threshold.' tsv 2>/dev/null',$out,$status);
+        $out=[];$status=-1;
+        PhotoProgress::execute(['/usr/bin/env','OMP_THREAD_LIMIT=1','/usr/bin/timeout','-k','1',(string)$seconds,
+            '/usr/bin/tesseract',$path,'stdout','-l','rus+eng','--oem','1','--psm',(string)$psm,
+            '-c','thresholding_method='.$threshold,'tsv'],$out,$status,'Распознавание текста');
         if ($status!==0) {
             error_log('GLPI OCR: Tesseract exit '.$status.' rotation='.$angle.' psm='.$psm);
             return null;
@@ -164,6 +169,7 @@ final class Labels
         $step=max(2,(int)ceil($h/480));$gap=max(9,(int)ceil($w/45));
         $tracks=[];$done=[];
         for($y=0;$y<$h;$y+=$step) {
+            if($y%($step*24)===0){PhotoProgress::tick('Поиск области наклейки');}
             $runs=[];$first=-1;$last=-1;$count=0;
             $prev=(imagecolorat($image,0,$y)>>8)&255;
             for($x=1;$x<$w;$x++){

@@ -44,6 +44,8 @@ jobs:
         run: php tests/bot-dialog.php
       - name: Test native GLPI relation traversal
         run: php tests/asset-connections.php
+      - name: Test photo progress and cancellation
+        run: php tests/photo-progress.php
       - name: Install native OCR test dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng zbar-tools fonts-dejavu-core
       - name: Test actual Tesseract with rotated labels

@@ -4,6 +4,8 @@ use GlpiPlugin\Maxinventory\Dialog;
 use GlpiPlugin\Maxinventory\Inventory;
 use GlpiPlugin\Maxinventory\Max;
 use GlpiPlugin\Maxinventory\Settings;
+use GlpiPlugin\Maxinventory\PhotoProgress;
+use GlpiPlugin\Maxinventory\PhotoCancelled;
 
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -23,6 +25,7 @@ try {
     ) {
         throw new RuntimeException('Check CA bundle, state directory and GLPI root');
     }
+    if (!function_exists('proc_open')) { throw new RuntimeException('Missing proc_open for cancellable OCR'); }
     foreach (['curl', 'mbstring', 'gd'] as $extension) {
         if (!extension_loaded($extension)) {
             throw new RuntimeException('Missing PHP extension: ' . $extension);
@@ -55,8 +58,8 @@ try {
     if (!Plugin::isPluginActive('mobilescan')) {
         throw new RuntimeException('Activate GLPI Inventory in GLPI');
     }
-    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.9.2', '<')) {
-        throw new RuntimeException('GLPI Inventory 0.9.2 requires active Fields');
+    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.9.3', '<')) {
+        throw new RuntimeException('GLPI Inventory 0.9.3 requires active Fields');
     }
     require_once Plugin::getPhpDir('mobilescan') . '/inc/service.php';
     foreach (['Max', 'Inventory', 'Labels', 'LabelEditor', 'Dialog', 'Settings'] as $class) {
@@ -119,7 +122,7 @@ try {
         throw new RuntimeException('State directory belongs to a different MAX bot');
     }
     $state['bot'] = $me;
-    fwrite(STDOUT, "GLPI Inventory 0.9.2 MAX ready\n");
+    fwrite(STDOUT, "GLPI Inventory 0.9.3 MAX ready\n");
     if (in_array('--check', $argv, true)) {
         exit(0);
     }
@@ -137,6 +140,22 @@ function saveMaxInventoryState(string $path, array $state): void
     }
 }
 
+// Persist the entire fetched page before acknowledging its marker to MAX.
+// New messages arriving during OCR enter the same queue, in arrival order.
+function pollInventoryUpdates(Max $max,array &$state,string $statePath,int $timeout): void
+{
+    $query=['timeout'=>$timeout,'limit'=>10,'types'=>'message_created,bot_started,message_callback'];
+    if($state['marker']!==null){$query['marker']=$state['marker'];}
+    $response=$max->call('/updates',$query,null,null,$timeout===0?3:40);
+    if(!is_array($response['updates']??null)||($response['updates']&&!is_int($response['marker']??null))){
+        throw new RuntimeException('MAX returned an invalid updates page');
+    }
+    $next=$state;
+    $next['pending_updates']=array_merge($next['pending_updates']??[],$response['updates']);
+    $next['marker']=$response['marker']??$state['marker'];
+    if($next!==$state){saveMaxInventoryState($statePath,$next);$state=$next;}
+}
+
 $failures = 0;
 while (true) {
     try {
@@ -149,17 +168,11 @@ while (true) {
         }
         unset($storedRun);
         if ($pruned!==$state) { saveMaxInventoryState($statePath,$pruned); $state=$pruned; }
-        $query = ['timeout' => 25, 'limit' => 10, 'types' => 'message_created,bot_started,message_callback'];
-        if ($state['marker'] !== null) {
-            $query['marker'] = $state['marker'];
-        }
-        $response = $max->call('/updates', $query);
-        if (!is_array($response['updates'] ?? null)
-            || ($response['updates'] && !is_int($response['marker'] ?? null))
-        ) {
-            throw new RuntimeException('MAX returned an invalid updates page');
-        }
-        foreach ($response['updates'] as $update) {
+        if(empty($state['pending_updates'])){pollInventoryUpdates($max,$state,$statePath,25);}
+        while(!empty($state['pending_updates'])){
+            $update=$state['pending_updates'][0];
+            $keep=false;
+            try {
             $type = $update['update_type'] ?? '';
             $callbackId = null;
             if ($type === 'bot_started') {
@@ -203,10 +216,15 @@ while (true) {
                 }
                 continue;
             }
+            if(preg_match('/\A\/ocr-cancel [a-f0-9]{24}\z/',$body['text']??'')){
+                if($callbackId!==null){$max->call('/answers',['callback_id'=>$callbackId],['notification'=>'Обработка уже завершена.']);}
+                continue;
+            }
             $account = $settings['accounts'][$user];
             $accountKey = implode(':', [$user, $account['glpi_user'], $account['profile'], $account['entity']]);
             $run = $state['runs'][$accountKey] ?? [];
             $progress = null;
+            $cancelPayload='/ocr-cancel '.bin2hex(random_bytes(12));
             $workingWithPhoto = ($settings['photo_progress'] ?? true) && $callbackId === null && (!empty($run['uuid'])
                 || in_array($run['mode'] ?? '', ['search','edit'], true) || in_array($run['editor']['input']['mode'] ?? '', ['read', 'photo', 'all'], true));
             if ($workingWithPhoto) {
@@ -215,9 +233,8 @@ while (true) {
                         continue;
                     }
                     try {
-                        $sent = $max->call('/messages', ['user_id' => $user], [
-                            'text' => '⏳ Обрабатываю фото…', 'notify' => false,
-                        ]);
+                        $sent = $max->call('/messages', ['user_id' => $user],
+                            Dialog::reply('⠋ Обрабатываю фото…',[[['Отменить обработку',$cancelPayload,'✖️']]])+['notify'=>false]);
                         $progress = $sent['message']['body']['mid'] ?? null;
                     } catch (RuntimeException | JsonException) {
                         // Continue recognition if MAX cannot show a progress message.
@@ -225,10 +242,54 @@ while (true) {
                     break;
                 }
             }
+            $beforePhoto=$run;
+            if(is_string($progress)&&$progress!==''){
+                $last=0.0;$frame=0;$disabled=false;
+                PhotoProgress::set(static function(string $stage)use($max,&$state,$statePath,$user,$mid,$progress,$cancelPayload,&$last,&$frame,&$disabled):void{
+                    $now=microtime(true);
+                    if($now-$last<1.8){return;}
+                    $last=$now;
+                    // Bounded durable queue: do not acknowledge unlimited unrelated updates.
+                    if(count($state['pending_updates']??[])<200){
+                        try{pollInventoryUpdates($max,$state,$statePath,0);}
+                        catch(\RuntimeException|\JsonException){/* OCR remains available during API outages. */}
+                    }
+                    foreach($state['pending_updates']??[] as $u){
+                        if(!PhotoProgress::isCancel($u,$user,$cancelPayload)){continue;}
+                        $cid=$u['callback']['callback_id'];
+                        $next=$state;
+                        $next['seen']['callback:'.$cid]=true;
+                        // Keep cancellation durable if the worker dies before rendering the reply.
+                        $next['cancelled_photos'][$mid]=true;
+                        $next['cancelled_photos']=array_slice($next['cancelled_photos'],-500,null,true);
+                        saveMaxInventoryState($statePath,$next);$state=$next;
+                        try{$max->call('/answers',['callback_id'=>$cid],['notification'=>'Обработка отменена.'],null,3);}
+                        catch(\RuntimeException|\JsonException){}
+                        throw new PhotoCancelled();
+                    }
+                    if(!$disabled){
+                        $symbols=['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
+                        try{$max->call('/messages',['message_id'=>$progress],
+                            Dialog::reply($symbols[$frame++%count($symbols)].' Обрабатываю фото…'."\n".$stage,
+                                [[['Отменить обработку',$cancelPayload,'✖️']]])+['notify'=>false],'PUT',3);}
+                        catch(\RuntimeException|\JsonException){$disabled=true;}
+                    }
+                });
+            }
             try {
+                if(isset($state['cancelled_photos'][$mid])){throw new PhotoCancelled();}
                 $reply = ($body['text'] ?? '') === '/id'
                     ? $dialog->menu("Ваш ID в MAX: $user.", $run)
                     : $dialog->handle($body, new Inventory($account, $settings['asset_types'] ?? null), $run);
+            } catch (PhotoCancelled $error) {
+                $run=$beforePhoto;
+                $rows=[];
+                if(isset($run['editor']['revision'])){
+                    $rows[]=[['К реквизитам','/label-view '.$run['editor']['revision']]];
+                }elseif(isset($run['uuid'])){$rows[]=[['К инвентаризации','/scanner']];}
+                else{$rows[]=[['К поиску','/search-menu']];}
+                $rows[]=[['Главное меню','/start']];
+                $reply=Dialog::reply('✖️ Обработка фото отменена. Реквизиты и данные GLPI не изменены. Можно прислать другое фото.',$rows);
             } catch (DomainException $error) {
                 $reply = $dialog->menu($error->getMessage(), $run);
             } catch (PluginMobilescanError $error) {
@@ -236,6 +297,8 @@ while (true) {
                     throw $error;
                 }
                 $reply = $dialog->menu($error->getMessage(), $run);
+            } finally {
+                PhotoProgress::set(null);
             }
             try {
                 if ($callbackId === null) {
@@ -267,15 +330,19 @@ while (true) {
             $next = $state;
             $next['runs'][$accountKey] = $run;
             $next['seen'][$mid] = true;
+            unset($next['cancelled_photos'][$mid]);
             $next['seen'] = array_slice($next['seen'], -500, null, true);
             saveMaxInventoryState($statePath, $next);
             $state = $next;
-        }
-        $next = $state;
-        $next['marker'] = $response['marker'] ?? $state['marker'];
-        if ($next !== $state) {
-            saveMaxInventoryState($statePath, $next);
-            $state = $next;
+            } catch (Throwable $error) {
+                $keep=true;
+                throw $error;
+            } finally {
+                if(!$keep){
+                    $next=$state;array_shift($next['pending_updates']);
+                    saveMaxInventoryState($statePath,$next);$state=$next;
+                }
+            }
         }
         $failures = 0;
     } catch (Throwable $error) {

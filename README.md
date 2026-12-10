@@ -1,4 +1,4 @@
-# GLPI Inventory 0.9.2
+# GLPI Inventory 0.9.3
 
 GLPI 12 / Fields 1.25.1. Unified web scanner + MAX polling worker; installation directory remains `mobilescan`. The former `maxinventory` plugin is deactivated and backed up. No uninstall or database-table removal. Existing MAX config, cursor and service are preserved. A systemd override points the existing service to the merged worker. The installer copies the old encrypted config into the new secured context without removing the old copy.
 
@@ -37,3 +37,7 @@ MAX OCR: поиск области параллельных полос, текс
 ## 0.9.2
 
 Соединения GLPI 12 доступны в карточках, редакторе и после сохранения. Чтение прямых и обратных связей, поиск, страницы и возврат. Рабочее место: компьютер и непосредственно связанное имущество, при нескольких компьютерах выбор хозяина, обработка без повторов в текущем состоянии бота. Права GLPI сохраняются, связи не изменяются. Для дополнительных полей периферии требуется включить тип в контейнер Fields `inv`.
+
+## 0.9.3
+
+MAX: анимация этапов OCR с кнопкой отмены, прерывание ZBar/Tesseract и скачивания, сохранение исходного черновика, очередь обновлений с записью до подтверждения маркера. Отмена работает для своей активной фотографии; посторонние сообщения остаются в очереди. Обновление примерно раз в 1,8 секунды, зависит от связи с MAX. Без новых системных пакетов (PHP proc_open).
