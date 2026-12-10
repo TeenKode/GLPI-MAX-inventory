@@ -142,9 +142,25 @@ check($inv->saved===[['number'=>'12345','inventoryBarcode'=>'54321','inventoryNa
 check($run['uuid']===$uuid,'saving label ended inventory');
 check(!$inv->attached,'OCR attached without consent');
 check(isset($run['editor']['bulk_photo']),'OCR link lost after saving fields');
+check(str_contains($saved['text'],'Прикрепить фото наклейки'),'explicit question missing');
+check(count(payloads($saved))===2,'question must have exactly two choices');
 $explicit=$send(click($saved,'/label-attach-ocr '));
 check($inv->attached===['label'],'explicit OCR attachment did not work');
-check(!isset($run['editor']['bulk_photo']),'used OCR URL not cleared');
+check(!isset($run['editor']),'used OCR URL not cleared');
+$send(click($explicit,'/search-return'));
+$results=$send('PC-7');
+$editor=$send(click($results,'/catalog-asset '));
+$send(click($editor,'/label-all '));
+$photo=$send('',[['type'=>'image','payload'=>['url'=>'https://example.org/image']]]);
+// Even if no field needs changing, explicitly finishing must ask about the photo.
+$question=$send(click($photo,'/label-save '));
+check(count($inv->saved)===1,'unchanged fields were written again');
+$skipped=$send(click($question,'/label-skip-ocr '));
+check(count($inv->attached)===1 && !isset($run['editor']),'skip retained photo or attached it');
+check(str_contains($skipped['text'],'Фото не прикреплено'),'skip result unclear');
+$send(click($skipped,'/search-return'));
+$results=$send('PC-7');
+$explicit=$send(click($results,'/catalog-asset '));
 $photoButton=null;
 foreach(payloads($explicit) as $button) { if(str_starts_with($button,'/label-photo ')&&str_ends_with($button,' equipment')){$photoButton=$button;} }
 check($photoButton!==null,'missing equipment attachment');
