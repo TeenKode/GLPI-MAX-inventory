@@ -11,61 +11,138 @@ final class Inventory
 {
     private array $types;
     private ?array $divisionRooms=null;
+    private ?array $divisionEntities=null;
+    private ?array $entityRooms=null;
+    private string $divisionPath='';
     private string $divisionName='';
     private int $divisionId=0;
 
-    public function divisions(int $offset=0,int $limit=9): array
+    private function entities(): array
+    {
+        return $this->divisionEntities??Session::getActiveEntities();
+    }
+
+    private function entityRows(): array
     {
         global $DB;
-        $out=[];$rows=[];$parents=[];
-        foreach($DB->request(['FROM'=>'glpi_locations','WHERE'=>['entities_id'=>Session::getActiveEntities()],
-            'ORDER'=>['completename','id']]) as $r){
-            $rows[(int)$r['id']]=$r;$parents[(int)$r['locations_id']]=true;
+        $out=[];
+        foreach($DB->request(['FROM'=>'glpi_entities','WHERE'=>['id'=>Session::getActiveEntities()],
+            'ORDER'=>['completename','id']]) as $r){$out[(int)$r['id']]=$r;}
+        return $out;
+    }
+
+    private static function entityName(array $r): string
+    {
+        return plugin_mobilescan_text($r['completename']?:$r['name']);
+    }
+
+    private static function divisionMatches(string $name,string $query,int $id): bool
+    {
+        return $query===''||mb_stripos($name,$query)!==false||(ctype_digit($query)&&(int)$query===$id);
+    }
+
+    public function divisionOptions(int $offset=0,int $limit=9,string $query=''): array
+    {
+        $out=[];
+        $entities=$this->entityRows();
+        foreach($entities as $id=>$r){
+            $name=self::entityName($r);
+            if(self::divisionMatches($name,$query,$id)){
+                $out['e:'.$id]=['name'=>'🏫 '.$name.' · #'.$id,'id'=>$id,'entity'=>true];
+            }
         }
-        // Show containers/branches and standalone roots, not every room.
+        foreach($this->divisions(0,PHP_INT_MAX,$query) as $id=>$name){
+            $out['l:'.$id]=['name'=>$name,'id'=>$id,'entity'=>false];
+        }
+        return array_slice($out,$offset,$limit,true);
+    }
+
+    private function locationRows(): array
+    {
+        global $DB;
+        $rows=[];
+        foreach($DB->request(['FROM'=>'glpi_locations','WHERE'=>['entities_id'=>Session::getActiveEntities()],
+            'ORDER'=>['completename','id']]) as $r){$rows[(int)$r['id']]=$r;}
+        return $rows;
+    }
+
+    private function locationDivisionName(array $r,array $entities): string
+    {
+        $path=plugin_mobilescan_text($r['completename']?:$r['name']);
+        $entity=$entities[(int)$r['entities_id']]??null;
+        return ($entity===null?'':self::entityName($entity).' · ').$path.' · #'.$r['id'];
+    }
+
+    public function divisions(int $offset=0,int $limit=9,string $query=''): array
+    {
+        $out=[];$rows=$this->locationRows();$entities=$this->entityRows();$parents=[];
+        foreach($rows as $r){$parents[(int)$r['locations_id']]=true;}
         foreach($rows as $id=>$r){
             if(isset($parents[$id])||!isset($rows[(int)$r['locations_id']])){
-                $out[$id]=plugin_mobilescan_text($r['completename']?:$r['name']);
+                $name=$this->locationDivisionName($r,$entities);
+                if(self::divisionMatches($name,$query,$id)){$out[$id]=$name;}
             }
         }
         return array_slice($out,$offset,$limit,true);
     }
 
+    public function selectEntityDivision(int $id): string
+    {
+        $rows=$this->entityRows();
+        if(!isset($rows[$id])){throw new \DomainException('Подразделение недоступно.');}
+        $children=[];
+        foreach($rows as $rid=>$r){if($rid!==$id){$children[(int)$r['entities_id']][]=$rid;}}
+        $seen=[];$queue=[$id];
+        for($n=0;$n<count($queue);$n++){
+            $rid=$queue[$n];if(isset($seen[$rid])){continue;}
+            $seen[$rid]=true;foreach($children[$rid]??[] as $child){if(!isset($seen[$child])){$queue[]=$child;}}
+        }
+        $rooms=[];
+        foreach($this->locationRows() as $rid=>$row){if(isset($seen[(int)$row['entities_id']])){$rooms[]=$rid;}}
+        $this->divisionRooms=null;$this->divisionPath='';$this->divisionId=0;
+        $this->divisionEntities=array_keys($seen);$this->entityRooms=$rooms;
+        return $this->divisionName=self::entityName($rows[$id]);
+    }
+
     public function selectDivision(int $id): string
     {
-        global $DB;
-        if($id===0){$this->divisionRooms=null;$this->divisionName='';$this->divisionId=0;return '';}
-        $rows=[];$children=[];
-        foreach($DB->request(['FROM'=>'glpi_locations','WHERE'=>['entities_id'=>Session::getActiveEntities()]]) as $r){
-            $rid=(int)$r['id'];$rows[$rid]=$r;$children[(int)$r['locations_id']][]=$rid;
+        if($id===0){
+            $this->divisionRooms=$this->divisionEntities=$this->entityRooms=null;
+            $this->divisionName=$this->divisionPath='';$this->divisionId=0;return '';
         }
+        $rows=$this->locationRows();$children=[];
+        foreach($rows as $rid=>$r){$children[(int)$r['locations_id']][]=$rid;}
         if(!isset($rows[$id])){throw new \DomainException('Подразделение недоступно.');}
         $seen=[];$queue=[$id];
         for($n=0;$n<count($queue);$n++){
             $rid=$queue[$n];if(isset($seen[$rid])){continue;}
             $seen[$rid]=true;foreach($children[$rid]??[] as $child){if(!isset($seen[$child])){$queue[]=$child;}}
         }
+        $this->divisionEntities=$this->entityRooms=null;
         $this->divisionRooms=array_keys($seen);
         $this->divisionId=$id;
-        return $this->divisionName=plugin_mobilescan_text($rows[$id]['completename']?:$rows[$id]['name']);
+        $this->divisionPath=plugin_mobilescan_text($rows[$id]['completename']?:$rows[$id]['name']);
+        return $this->divisionName=$this->locationDivisionName($rows[$id],$this->entityRows());
     }
 
     public function inDivision(int $room): bool
     {
-        return $this->divisionRooms===null||in_array($room,$this->divisionRooms,true);
+        return ($this->divisionRooms===null||in_array($room,$this->divisionRooms,true))
+            && ($this->entityRooms===null||in_array($room,$this->entityRooms,true));
     }
 
     private function relativeLocation(string $name): string
     {
-        if($this->divisionName===''){return $name;}
-        if($name===$this->divisionName){return 'Само подразделение';}
-        $prefix=$this->divisionName.' > ';
+        if($this->divisionPath===''){return $name;}
+        if($name===$this->divisionPath){return 'Само подразделение';}
+        $prefix=$this->divisionPath.' > ';
         return str_starts_with($name,$prefix)?substr($name,strlen($prefix)):$name;
     }
 
     private function scopeItem(object $item): void
     {
-        if(!$this->inDivision((int)($item->fields['locations_id']??0))){
+        if(($this->divisionEntities!==null&&!in_array((int)($item->fields['entities_id']??-1),$this->divisionEntities,true))
+            ||($this->divisionRooms!==null&&!in_array((int)($item->fields['locations_id']??0),$this->divisionRooms,true))){
             throw new \PluginMobilescanError('Актив вне выбранного подразделения.',403);
         }
     }
@@ -124,9 +201,10 @@ final class Inventory
     {
         global $DB;
         $rooms = [];
-        $entityIds = Session::getActiveEntities();
+        $entityIds = $this->entities();
         $where = ['entities_id' => $entityIds];
         if($this->divisionRooms!==null){$where['id']=$this->divisionRooms;$includeEntity=false;}
+        if($this->divisionEntities!==null && count($this->divisionEntities)===1){$includeEntity=false;}
         $entities = [];
         if ($includeEntity && $entityIds) {
             foreach ($DB->request(['FROM' => 'glpi_entities', 'WHERE' => ['id' => $entityIds]]) as $entity) {
@@ -157,7 +235,7 @@ final class Inventory
     public function room(int $id): string
     {
         $location = new Location();
-        if (!$this->inDivision($id) || !$location->getFromDB($id) || !in_array((int) $location->fields['entities_id'], Session::getActiveEntities(), true)) {
+        if (!$this->inDivision($id) || !$location->getFromDB($id) || !in_array((int) $location->fields['entities_id'], $this->entities(), true)) {
             throw new \DomainException('Кабинет недоступен.');
         }
         return plugin_mobilescan_text($location->fields['completename'] ?: $location->fields['name']);
@@ -176,7 +254,7 @@ final class Inventory
         }
         $where = [
             'id' => ['>', $after],
-            'entities_id' => Session::getActiveEntities(),
+            'entities_id' => $this->entities(),
             'is_deleted' => 0,
             'is_template' => 0,
         ];
@@ -214,7 +292,7 @@ final class Inventory
                 $ids = [];
                 foreach ($DB->request(['FROM'=>$fieldsTable, 'WHERE'=>[
                     'itemtype'=>$type, 'plugin_fields_containers_id'=>(int)$c['id'],
-                    'entities_id'=>Session::getActiveEntities(),
+                    'entities_id'=>$this->entities(),
                     'OR'=>['invnamefield'=>['LIKE', self::searchPattern($query)], 'invbarcodefield'=>$query],
                 ]]) as $fieldRow) {
                     $id = (int)$fieldRow['items_id'];
@@ -442,7 +520,7 @@ final class Inventory
             throw new \DomainException('Введите один номер длиной до 255 символов.');
         }
         $assets = [];
-        $entities = Session::getActiveEntities();
+        $entities = $this->entities();
         $labels = in_array($by, ['number', 'identity'], true) ? []
             : plugin_mobilescan_barcode_matches($code, $this->types);
         $labelIds = [];
@@ -544,9 +622,10 @@ final class Inventory
     public function barcodeConflict(string $barcode, array $asset): bool
     {
         // Duplicate checks remain global across all accessible locations.
-        $scope=$this->divisionRooms;$this->divisionRooms=null;
+        $scope=[$this->divisionRooms,$this->divisionEntities,$this->entityRooms];
+        $this->divisionRooms=$this->divisionEntities=$this->entityRooms=null;
         try{$matches=$this->find($barcode,null,'barcode');}
-        finally{$this->divisionRooms=$scope;}
+        finally{[$this->divisionRooms,$this->divisionEntities,$this->entityRooms]=$scope;}
         foreach ($matches as $match) {
             if ($match['type'] !== $asset['type'] || $match['id'] !== $asset['id']) {
                 return true;
@@ -560,7 +639,7 @@ final class Inventory
     {
         global $DB;
         $this->room((int)$run['room']);
-        $entities = Session::getActiveEntities();
+        $entities = $this->entities();
         $presentIds = [];
         foreach ($DB->request(['FROM'=>'glpi_plugin_mobilescan_events','WHERE'=>[
             'users_id'=>$this->account['glpi_user'], 'entities_id'=>$entities,
@@ -607,7 +686,7 @@ final class Inventory
         global $DB;
         $scope = [
             'users_id' => $this->account['glpi_user'],
-            'entities_id' => Session::getActiveEntities(),
+            'entities_id' => $this->entities(),
             'run_uuid' => $run['uuid'],
         ];
         return $this->roomProgress($run) + [
@@ -620,7 +699,7 @@ final class Inventory
         global $DB;
         $this->room((int)$run['room']);
         $where=['kind'=>$kind,'users_id'=>$this->account['glpi_user'],
-            'entities_id'=>Session::getActiveEntities(),'run_uuid'=>$run['uuid']];
+            'entities_id'=>$this->entities(),'run_uuid'=>$run['uuid']];
         if ($query!=='') {
             $pattern=self::searchPattern($query);
             $where['OR']=['name'=>['LIKE',$pattern],'code'=>['LIKE',$pattern]];
@@ -640,7 +719,7 @@ final class Inventory
             throw new \DomainException('Этот тип активов недоступен.');
         }
         $this->scopeItem(plugin_mobilescan_load($type, $id, false, false));
-        $where=['itemtype'=>$type,'items_id'=>$id,'entities_id'=>Session::getActiveEntities()];
+        $where=['itemtype'=>$type,'items_id'=>$id,'entities_id'=>$this->entities()];
         if ($query!=='') {
             $pattern=self::searchPattern($query);
             foreach (['date_creation','name','code','old_value','inventory_name','old_inventory_name','inventory_barcode','old_inventory_barcode'] as $field) {

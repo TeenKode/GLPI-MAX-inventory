@@ -8,13 +8,13 @@ function plugin_init_mobilescan() {
     $PLUGIN_HOOKS[\Glpi\Plugin\Hooks::SECURED_CONFIGS]['mobilescan'] = ['settings'];
     $PLUGIN_HOOKS['menu_toadd']['mobilescan'] = ['tools' => \GlpiPlugin\Mobilescan\Menu::class];
     // Existing sessions otherwise keep the old sidebar until the next login.
-    if (!empty($_SESSION['glpiID']) && ($_SESSION['mobilescan_menu_version'] ?? '') !== '0.9.4') {
+    if (!empty($_SESSION['glpiID']) && ($_SESSION['mobilescan_menu_version'] ?? '') !== '0.9.5') {
         unset($_SESSION['glpimenu']);
-        $_SESSION['mobilescan_menu_version'] = '0.9.4';
+        $_SESSION['mobilescan_menu_version'] = '0.9.5';
     }
 }
 function plugin_version_mobilescan() {
-    return ['name' => 'GLPI Inventory', 'version' => '0.9.4', 'author' => 'TeenKode',
+    return ['name' => 'GLPI Inventory', 'version' => '0.9.5', 'author' => 'TeenKode',
         'license' => 'GPLv3+', 'requirements' => ['glpi' => ['min' => '12.0.0', 'max' => '12.0.99']]];
 }
 function plugin_mobilescan_check_prerequisites() { return version_compare(GLPI_VERSION, '12.0.0', '>=') && version_compare(GLPI_VERSION, '13.0.0', '<'); }

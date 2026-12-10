@@ -5,7 +5,7 @@ namespace Glpi\Asset {
     }
 }
 namespace {
-    final class Session {public static function getActiveEntities():array{return [0];}}
+    final class Session {public static function getActiveEntities():array{return [0,1,2];}}
     function plugin_mobilescan_text($value):string{return (string)$value;}
     final class Computer { public static function canView(): bool{return true;} }
     final class Monitor { public static function canView(): bool{return true;} }
@@ -15,7 +15,7 @@ namespace {
     final class PluginMobilescanError extends \RuntimeException { public function __construct(string $message='denied',public int $status=400){parent::__construct($message);} }
     function plugin_mobilescan_load(string $type,int $id,bool $write=false,bool $requireNumber=true): object {
         if($id===99){throw new PluginMobilescanError('denied',403);}
-        return (object)['fields'=>['id'=>$id,'name'=>$type.' '.$id,'locations_id'=>in_array($id,[1,2,5],true)?11:21]];
+        return (object)['fields'=>['id'=>$id,'name'=>$type.' '.$id,'locations_id'=>in_array($id,[1,2,5],true)?11:21,'entities_id'=>in_array($id,[1,2,5],true)?1:2]];
     }
     function plugin_mobilescan_pack(string $type,array $fields,array $types): array {
         return ['type'=>$type,'id'=>$fields['id'],'name'=>$fields['name'],'typeLabel'=>$types[$type]];
@@ -23,13 +23,18 @@ namespace {
     final class FakeDB {
         public array $rows=[];
         public function request(array $q): array{
+            if($q['FROM']==='glpi_entities'){return [
+                ['id'=>0,'entities_id'=>0,'name'=>'Root','completename'=>'Root'],
+                ['id'=>1,'entities_id'=>0,'name'=>'School','completename'=>'School'],
+                ['id'=>2,'entities_id'=>0,'name'=>'Garden','completename'=>'Garden'],
+            ];}
             if($q['FROM']==='glpi_locations'){
                 return [
-                    ['id'=>10,'locations_id'=>0,'name'=>'School','completename'=>'School'],
-                    ['id'=>11,'locations_id'=>10,'name'=>'Room 1','completename'=>'School > Room 1'],
-                    ['id'=>12,'locations_id'=>11,'name'=>'Store','completename'=>'School > Room 1 > Store'],
-                    ['id'=>20,'locations_id'=>0,'name'=>'Garden','completename'=>'Garden'],
-                    ['id'=>21,'locations_id'=>20,'name'=>'Room 2','completename'=>'Garden > Room 2'],
+                    ['id'=>10,'entities_id'=>1,'locations_id'=>0,'name'=>'School','completename'=>'School'],
+                    ['id'=>11,'entities_id'=>1,'locations_id'=>10,'name'=>'Room 1','completename'=>'School > Room 1'],
+                    ['id'=>12,'entities_id'=>1,'locations_id'=>11,'name'=>'Store','completename'=>'School > Room 1 > Store'],
+                    ['id'=>20,'entities_id'=>2,'locations_id'=>0,'name'=>'School','completename'=>'School'],
+                    ['id'=>21,'entities_id'=>2,'locations_id'=>20,'name'=>'Room 2','completename'=>'Garden > Room 2'],
                 ];
             }
             if($q['FROM']!=='glpi_assets_assets_peripheralassets'){throw new \RuntimeException('wrong table');}
@@ -53,11 +58,17 @@ namespace {
     check($keys($inv->connections('Peripheral',5))===['Computer:1'],'peripheral reverse failed');
     check($inv->connections('Computer',7)===[],'empty list failed');
     check(array_keys($inv->divisions())===[10,11,20],'division menu must exclude leaf rooms');
-    check($inv->selectDivision(10)==='School','scope label');
+    check($inv->selectDivision(10)==='School · School · #10','scope label');
     check($inv->inDivision(10)&&$inv->inDivision(11)&&$inv->inDivision(12)&&!$inv->inDivision(21),'scope must contain descendants only');
     check($keys($inv->connections('Computer',1))===['Monitor:2','Peripheral:5'],'cross-division connections leaked');
     check(!$inv->canEdit('Printer',3),'out-of-scope direct editing allowed');
     $inv->selectDivision(0);
     check($inv->canEdit('Printer',3),'scope reset did not restore allowed asset');
+    check($inv->divisions()[10]!==$inv->divisions()[20],'same-name location labels indistinguishable');
+    check(array_keys($inv->divisionOptions(0,9,'Garden'))===['e:2','l:20'],'search by entity must find entity and branch');
+    check($inv->selectEntityDivision(1)==='School','entity label');
+    check($inv->inDivision(11)&&!$inv->inDivision(21),'entity rooms');
+    check(!$inv->canEdit('Printer',3)&&$inv->canEdit('Computer',1),'entity editing isolation');
+    $inv->selectDivision(0);
     echo "Native relation traversal and division scope tests passed\n";
 }
