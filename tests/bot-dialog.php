@@ -16,6 +16,7 @@ final class Labels {
 final class Inventory {
     public array $calls = [];
     public array $saved = [];
+    public array $attached = [];
     public function catalogTypes(): array { return [TestAsset::class=>'Компьютер']; }
     public function catalogPage(string $type,int $cursor,$room,string $query): array {
         $this->calls[]=['catalog',$room,$query]; return [[7=>'PC-7'],null];
@@ -44,7 +45,11 @@ final class Inventory {
         return ['type'=>$type,'id'=>$id,'name'=>'PC-7','values'=>$v,'original'=>$v,'has_number'=>true];
     }
     public function saveLabel(array $draft,string $event): void { $this->saved[]=$draft['values']; }
-    public function attachPhoto(array $draft,string $kind,string $bytes,string $event,string $directory): void {}
+    public function attachPhoto(array $draft,string $kind,string $bytes,string $event,string $directory): array {
+        $already=(bool)$this->attached;
+        $this->attached[]=$kind;
+        return ['ok'=>true,'already'=>$already,'documentId'=>17];
+    }
     public function find(string $code,?int $room,string $by='either',bool $requireNumber=true): array {
         $this->calls[]=['find',$room,$by,$requireNumber];
         return [['type'=>TestAsset::class,'id'=>7,'name'=>'PC-7','number'=>'12345']];
@@ -135,7 +140,23 @@ $editor=$send(click($blocked,'/label-view '));
 $saved=$send(click($editor,'/label-save '));
 check($inv->saved===[['number'=>'12345','inventoryBarcode'=>'54321','inventoryName'=>'Компьютер учителя']],'one photo did not fill all three fields');
 check($run['uuid']===$uuid,'saving label ended inventory');
-$send(click($saved,'/search-return'));
+check(!$inv->attached,'OCR attached without consent');
+check(isset($run['editor']['bulk_photo']),'OCR link lost after saving fields');
+$explicit=$send(click($saved,'/label-attach-ocr '));
+check($inv->attached===['label'],'explicit OCR attachment did not work');
+check(!isset($run['editor']['bulk_photo']),'used OCR URL not cleared');
+$photoButton=null;
+foreach(payloads($explicit) as $button) { if(str_starts_with($button,'/label-photo ')&&str_ends_with($button,' equipment')){$photoButton=$button;} }
+check($photoButton!==null,'missing equipment attachment');
+$send($photoButton);
+$confirm=$send('',[['type'=>'image','payload'=>['url'=>'https://example.org/image']]]);
+$duplicate=$send(click($confirm,'/label-attach '));
+check(str_contains($duplicate['text'],'Фото уже прикреплено'),'duplicate attachment not reported');
+$send('/start');
+$send('/edit-data');
+$expiry=['editor'=>['bulk_photo'=>['url'=>'https://example.org/old','time'=>1,'kind'=>'label'],'photo'=>['url'=>'https://example.org/new','time'=>650,'kind'=>'equipment'],'values'=>['number'=>'12345']]];
+LabelEditor::expirePhotos($expiry,700);
+check(!isset($expiry['editor']['bulk_photo']) && isset($expiry['editor']['photo']) && $expiry['editor']['values']['number']==='12345','expiry removed fields or kept expired photo');
 $photoResult=$send('',[['type'=>'image','payload'=>['url'=>'https://example.org/image']]]);
 check(count(array_filter(payloads($photoResult),static fn($p)=>str_starts_with($p,'/catalog-asset ')))===1,'photo search did not deduplicate');
 check(in_array(['find',null,'barcode',false],$inv->calls,true),'photo search requires inventory number');

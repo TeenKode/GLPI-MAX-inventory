@@ -20,7 +20,34 @@ function plugin_mobilescan_photo(array $input, string $path): array {
             if (!$doc->getFromDB($row['documents_id']) || !empty($doc->fields['is_deleted']) || !countElementsInTable('glpi_documents_items',['documents_id'=>$row['documents_id'],'itemtype'=>$type,'items_id'=>$id])) { throw new PluginMobilescanError('Фото ранее отправлено, но документ удалён или отвязан в GLPI.',409); }
             $DB->commit();$transaction=false;return ['ok'=>true,'already'=>true,'documentId'=>(int)$row['documents_id']];
         }
+        // Idempotency by event UUID is insufficient: a different message, user or
+        // category can submit the same JPEG. Reuse the live document for this asset.
+        // The advisory lock serializes lookup and creation across both entry points.
+        foreach ($DB->request(['FROM'=>'glpi_plugin_mobilescan_photos','WHERE'=>[
+            'itemtype'=>$type,'items_id'=>$id,'sha256'=>$hash,
+        ],'ORDER'=>['id']]) as $row) {
+            $doc=new Document();
+            if (!$doc->getFromDB($row['documents_id']) || !empty($doc->fields['is_deleted'])
+                || !countElementsInTable('glpi_documents_items',['documents_id'=>$row['documents_id'],'itemtype'=>$type,'items_id'=>$id])) {
+                continue;
+            }
+            // A receipt preserves UUID replay protection, without creating a
+            // second Document or a second document-to-asset association.
+            if (!$DB->insert('glpi_plugin_mobilescan_photos',[
+                'uuid'=>$uuid,'users_id'=>$user,'entities_id'=>(int)$item->fields['entities_id'],
+                'itemtype'=>$type,'items_id'=>$id,'documents_id'=>(int)$row['documents_id'],
+                'kind'=>$kind,'sha256'=>$hash,'date_creation'=>gmdate('Y-m-d H:i:s'),
+            ])) { throw new RuntimeException('Cannot persist duplicate photo receipt'); }
+            $DB->commit();$transaction=false;
+            return ['ok'=>true,'already'=>true,'documentId'=>(int)$row['documents_id']];
+        }
         $name=($kind==='label'?'Наклейка':'Фото техники').' · '.plugin_mobilescan_text($item->fields['name'] ?? '').' #'.$id;
+        foreach ([GLPI_DOC_DIR,GLPI_TMP_DIR] as $storage) {
+            $free=disk_free_space($storage);
+            if ($free===false || $free<512*1024*1024) {
+                throw new PluginMobilescanError('На сервере мало места. Фото не сохранено.',507);
+            }
+        }
         $filename='mobilescan-'.$kind.'-'.$uuid.'.jpg';$temp=GLPI_TMP_DIR.'/'.$filename;
         $doc=new Document();$values=['name'=>mb_substr($name,0,255),'entities_id'=>(int)$item->fields['entities_id'],'is_recursive'=>0,'itemtype'=>$type,'items_id'=>$id,'_filename'=>[$filename],'_only_if_upload_succeed'=>true];
         if (!$doc->can(-1,CREATE,$values)) { throw new PluginMobilescanError('Нет прав на добавление документов к этому активу.',403); }

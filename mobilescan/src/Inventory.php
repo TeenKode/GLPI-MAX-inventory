@@ -279,15 +279,9 @@ final class Inventory
         ], $numberChanged ? 'save' : 'labels', plugin_mobilescan_types());
     }
 
-    public function attachPhoto(array $draft, string $kind, string $bytes, string $event, string $directory): void
+    public function attachPhoto(array $draft, string $kind, string $bytes, string $event, string $directory): array
     {
         $this->editable($draft['type'], $draft['id']);
-        foreach ([GLPI_DOC_DIR, GLPI_TMP_DIR] as $storage) {
-            $free = disk_free_space($storage);
-            if ($free === false || $free < 512 * 1024 * 1024) {
-                throw new \DomainException('На сервере осталось мало места. Фото не прикреплено.');
-            }
-        }
         require_once \Plugin::getPhpDir('mobilescan') . '/inc/photos.php';
         $image = @imagecreatefromstring($bytes);
         if (!$image) {
@@ -311,14 +305,13 @@ final class Inventory
                 }
                 clearstatcache(true, $path);
                 if (filesize($path) <= 2_000_000) {
-                    plugin_mobilescan_photo([
+                    return plugin_mobilescan_photo([
                         'user' => $this->account['glpi_user'],
                         'type' => $draft['type'],
                         'id' => $draft['id'],
                         'kind' => $kind,
                         'uuid' => self::eventId('photo:' . $event),
                     ], $path);
-                    return;
                 }
             }
             throw new \DomainException('Фото слишком большое. Пришлите снимок меньшего размера.');

@@ -1,4 +1,4 @@
-/* Recognition runs on the device; the accepted photo is queued with the asset. */
+/* Recognition runs on the device. Photo attachment is explicit and off by default. */
 (()=>{
 'use strict';const $=id=>document.getElementById(id),base=new URL('./',location.href),CACHE='mobilescan-ocr-6.0.1-rus-eng-v1';
 const FILES=['tesseract.min.js','worker.min.js','core/tesseract-core-lstm.wasm.js','core/tesseract-core-simd-lstm.wasm.js','core/tesseract-core-lstm.wasm','core/tesseract-core-simd-lstm.wasm','lang/eng.traineddata.gz','lang/rus.traineddata.gz'];
@@ -173,9 +173,9 @@ async function prepare(){
  status('OCR подготовлен для работы без сети. Фото остаются на устройстве.');window.dispatchEvent(new Event('mobilescan-ocr-ready'));
 }
 const guard=fn=>async()=>{try{await fn();}catch(e){status(e.message||String(e));}};
-function applyLabel(){$('ocrtarget').textContent=$('ocrpurpose').value==='lookup'?'Поиск в загруженном каталоге.':$('assetid').value?$('asset').textContent.split('\n').slice(0,2).join(' · '):'Актив не выбран. Сначала выберите карточку в сканере.';$('ocrapply').textContent=$('ocrpurpose').value==='lookup'?'Найти актив':$('mode').value==='presence'?'Отметить найденным и продолжить':'Сохранить в очередь и продолжить';}
+function applyLabel(){$('ocrattach').disabled=$('ocrpurpose').value==='lookup';$('ocrtarget').textContent=$('ocrpurpose').value==='lookup'?'Поиск в загруженном каталоге.':$('assetid').value?$('asset').textContent.split('\n').slice(0,2).join(' · '):'Актив не выбран. Сначала выберите карточку в сканере.';$('ocrapply').textContent=$('ocrpurpose').value==='lookup'?'Найти актив':$('mode').value==='presence'?'Отметить найденным и продолжить':'Сохранить в очередь и продолжить';}
 $('ocrpurpose').onchange=applyLabel;
-$('ocropen').onclick=()=>{window.dispatchEvent(new Event('mobilescan-ocr-camera'));applyLabel();$('ocrdialog').showModal();$('ocrdialog').scrollTop=0;camera();};
+$('ocropen').onclick=()=>{$('ocrattach').checked=false;window.dispatchEvent(new Event('mobilescan-ocr-camera'));applyLabel();$('ocrdialog').showModal();$('ocrdialog').scrollTop=0;camera();};
 $('ocrcamera').onclick=()=>{if(!busy)camera();};
 $('ocrcapture').onclick=guard(async()=>{
  if(busy||capturing||!stream||!$('ocrlive').videoWidth)return;
@@ -191,7 +191,7 @@ $('ocrcapture').onclick=guard(async()=>{
  }finally{bitmap?.close();capturing=false;$('ocrcapture').disabled=false;}
 });
 $('ocrclose').onclick=()=>{if(busy||applying){status('Дождитесь завершения текущего действия.');return;}stopCamera();$('ocrdialog').close();};
-$('ocrdialog').addEventListener('close',stopCamera);window.addEventListener('pagehide',stopCamera);document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();});
+$('ocrdialog').addEventListener('close',()=>{stopCamera();source=null;rect=null;start=null;canvas.width=canvas.height=1;$('ocrphoto').value='';$('ocrattach').checked=false;});window.addEventListener('pagehide',stopCamera);document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();});
 $('ocrdialog').addEventListener('cancel',e=>{if(busy||applying)e.preventDefault();});
 $('ocrphoto').onchange=guard(async()=>{if(!busy)await loadPhoto($('ocrphoto').files[0]);});
 $('ocrrecognize').onclick=guard(recognize);
@@ -203,7 +203,7 @@ $('ocrapply').onclick=guard(async()=>{
  applying=true;$('ocrapply').disabled=true;
  const controls=[...$('ocrdialog').querySelectorAll('button,input,select')].filter(el=>el.id!=='ocrapply').map(el=>[el,el.disabled]);
  controls.forEach(([el])=>{el.disabled=true;});
- try{status('Сохраняем проверенные данные…');await window.mobileScanApplyOCR({number,name:$('ocrname').value.trim(),barcode:$('ocrbarcode').value.trim(),purpose:$('ocrpurpose').value,photo:$('ocrpurpose').value==='lookup'||!source?null:await MobileScanPhotos.encode(source,'label')});$('ocrdialog').close();}
+ try{status('Сохраняем проверенные данные…');await window.mobileScanApplyOCR({number,name:$('ocrname').value.trim(),barcode:$('ocrbarcode').value.trim(),purpose:$('ocrpurpose').value,photo:$('ocrpurpose').value==='lookup'||!source||!$('ocrattach').checked?null:await MobileScanPhotos.encode(source,'label')});$('ocrdialog').close();}
  finally{controls.forEach(([el,disabled])=>{el.disabled=disabled;});applying=false;$('ocrapply').disabled=false;}
 });
 })();
