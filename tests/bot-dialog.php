@@ -85,7 +85,14 @@ $uuid='12345678-1234-1234-1234-123456789abc';
 $run=['uuid'=>$uuid,'room'=>2];
 $mid=0;
 $send=function(string $text,array $attachments=[]) use ($dialog,$inv,&$run,&$mid): array {
-    return $dialog->handle(['text'=>$text,'mid'=>(string)++$mid,'attachments'=>$attachments],$inv,$run);
+    $reply=$dialog->handle(['text'=>$text,'mid'=>(string)++$mid,'attachments'=>$attachments],$inv,$run);
+    foreach ($reply['attachments'][0]['payload']['buttons'] ?? [] as $row) {
+        check(count($row)<=2,'Too many buttons on one row: '.$text);
+        foreach ($row as $button) {
+            check(mb_strwidth($button['text']) <= (count($row)>1?15:27),'Oversized button: '.$button['text']);
+        }
+    }
+    return $reply;
 };
 $home=$send('/start');
 check(payloads($home)===['/search','/edit-data','/inventory','/reports','/mobile-scan'],'home has duplicate or missing buttons');
@@ -100,6 +107,16 @@ $send('/edit-data');
 $results=$send('PC-7');
 $editor=$send(click($results,'/catalog-asset '));
 check(isset($run['editor']),'edit mode did not open editor');
+$photos=[];
+foreach ($editor['attachments'][0]['payload']['buttons'] as $row) {
+    foreach ($row as $button) {
+        if (str_starts_with($button['payload'],'/label-photo ')) {
+            check(count($row)===1,'Photo buttons must occupy separate rows');
+            $photos[]=$button['text'];
+        }
+    }
+}
+check(count($photos)===2 && str_contains($photos[0],'Фото имущества') && str_contains($photos[1],'Фото наклейки'),'Photo labels not distinguishable');
 $send(click($editor,'/label-all '));
 $photo=$send('',[['type'=>'image','payload'=>['url'=>'https://example.org/image']]]);
 foreach (['number','inventoryBarcode','inventoryName'] as $field) {
