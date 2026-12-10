@@ -85,7 +85,14 @@ $uuid='12345678-1234-1234-1234-123456789abc';
 $run=['uuid'=>$uuid,'room'=>2];
 $mid=0;
 $send=function(string $text,array $attachments=[]) use ($dialog,$inv,&$run,&$mid): array {
-    return $dialog->handle(['text'=>$text,'mid'=>(string)++$mid,'attachments'=>$attachments],$inv,$run);
+    $reply=$dialog->handle(['text'=>$text,'mid'=>(string)++$mid,'attachments'=>$attachments],$inv,$run);
+    foreach ($reply['attachments'][0]['payload']['buttons'] ?? [] as $row) {
+        check(count($row)<=2,'Too many buttons on one row: '.$text);
+        foreach ($row as $button) {
+            check(mb_strwidth($button['text']) <= (count($row)>1?15:27),'Oversized button: '.$button['text']);
+        }
+    }
+    return $reply;
 };
 $home=$send('/start');
 check(payloads($home)===['/search','/edit-data','/inventory','/reports','/mobile-scan'],'home has duplicate or missing buttons');
@@ -100,6 +107,16 @@ $send('/edit-data');
 $results=$send('PC-7');
 $editor=$send(click($results,'/catalog-asset '));
 check(isset($run['editor']),'edit mode did not open editor');
+$photos=[];
+foreach ($editor['attachments'][0]['payload']['buttons'] as $row) {
+    foreach ($row as $button) {
+        if (str_starts_with($button['payload'],'/label-photo ')) {
+            check(count($row)===1,'Photo buttons must occupy separate rows');
+            $photos[]=$button['text'];
+        }
+    }
+}
+check(count($photos)===2 && str_contains($photos[0],'Фото имущества') && str_contains($photos[1],'Фото наклейки'),'Photo labels not distinguishable');
 $send(click($editor,'/label-all '));
 $photo=$send('',[['type'=>'image','payload'=>['url'=>'https://example.org/image']]]);
 foreach (['number','inventoryBarcode','inventoryName'] as $field) {
@@ -179,4 +196,23 @@ $report=$send('PC-7');
 $next=$send('/report-list presence 1 last');
 check(end($inv->calls)===['report',8,'PC-7'],'report paging lost filter');
 check(in_array('/check',payloads($next),true),'report missing parent');
+
+// Narrow-screen layout: every rendered label is bounded and no long actions share a row.
+$layout = Dialog::reply('Проверка', [
+    [['Прикрепить фото имущества','/label-photo a equipment'],['Прикрепить фото наклейки','/label-photo a label']],
+    [['Инвентарный штрихкод','/label-field a inventoryBarcode'],['Из фото (3)','/label-use-ocr a inventoryBarcode']],
+    [['Предыдущая страница','/catalog-page 0 0'],['Следующая страница','/catalog-page 0 8']],
+    [['Очень длинное одинаковое наименование оборудования А','/catalog-asset A 1']],
+    [['Очень длинное одинаковое наименование оборудования Б','/catalog-asset A 2']],
+]);
+$keyboard=$layout['attachments'][0]['payload']['buttons'];
+check(count($keyboard)===7,'long actions should be separated, pagination paired');
+check($keyboard[0][0]['text']!==$keyboard[1][0]['text'],'photo actions indistinguishable');
+check(count($keyboard[4])===2,'short pagination should share a row');
+check(str_contains($layout['text'],'оборудования А') && str_contains($layout['text'],'оборудования Б'),'long names missing from message');
+check($keyboard[5][0]['text']!==$keyboard[6][0]['text'],'long names need unique number');
+foreach ($keyboard as $row) {
+    foreach ($row as $button) { check(mb_strwidth($button['text'])<=27,'button too long'); }
+    if (count($row)>1) { foreach ($row as $button) { check(mb_strwidth($button['text'])<=15,'paired button too long'); } }
+}
 echo "Bot dialog scenarios passed\n";

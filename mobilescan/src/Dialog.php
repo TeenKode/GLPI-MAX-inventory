@@ -14,15 +14,37 @@ final class Dialog
     public static function reply(string $text, array $rows = []): array
     {
         $buttons = [];
+        $legend = [];
+        // A MAX inline keyboard does not wrap labels on narrow clients.
+        // Keep long actions on their own rows; use compact pagination labels.
+        $short = [
+            'Предыдущая страница'=>'Пред. стр.',
+            'Следующая страница'=>'След. стр.',
+            'Изменить реквизиты / добавить фото'=>'Изменить реквизиты',
+            'Поиск непроверенного имущества'=>'Поиск непроверенных',
+            'Продолжить инвентаризацию'=>'Продолжить проверку',
+            'Завершить инвентаризацию'=>'Завершить проверку',
+            'Поиск по выбранному типу'=>'Поиск по типу',
+            'Отправить фото наклейки'=>'Фото для проверки',
+            'Непроверенное имущество'=>'Не проверено',
+            'Прикрепить фото имущества'=>'Фото имущества',
+            'Прикрепить фото наклейки'=>'Фото наклейки',
+            'Прикрепить фото повторно'=>'Повторить прикрепление',
+            'Подтвердить и сохранить'=>'Сохранить изменения',
+            'Сохранить данные и фото'=>'Сохранить с фото',
+        ];
         foreach ($rows as $row) {
-            $buttons[] = array_map(static function (array $button): array {
-                [$label, $payload] = $button;
+            $rendered = [];
+            $canPair = count($row) === 2;
+            foreach ($row as $button) {
+                [$original, $payload] = $button;
+                $label = $short[$original] ?? $original;
                 $icon = $button[2] ?? match (true) {
-                    str_starts_with($label, 'Назад') => '⬅️',
-                    $label === 'Предыдущая страница' => '◀️',
-                    $label === 'Следующая страница', $label === 'Далее' => '➡️',
-                    $label === 'Отмена' => '↩️',
-                    str_contains($label, 'поиск'), str_starts_with($label, 'Найти') => '🔎',
+                    str_starts_with($original, 'Назад') => '⬅️',
+                    $original === 'Предыдущая страница' => '◀️',
+                    $original === 'Следующая страница', $original === 'Далее' => '➡️',
+                    $original === 'Отмена' => '↩️',
+                    str_contains($original, 'поиск'), str_starts_with($original, 'Найти'), str_starts_with($original,'Поиск') => '🔎',
                     str_starts_with($payload, '/finish') => '🏁',
                     str_starts_with($payload, '/report') => '📊',
                     str_starts_with($payload, '/found') => '✅',
@@ -40,8 +62,30 @@ final class Dialog
                     $payload === '/start' => '🏠',
                     default => '↩️',
                 };
-                return ['type' => 'callback', 'text' => mb_substr("$icon $label", 0, 90), 'payload' => $payload];
-            }, $row);
+                // Prefix long data-dependent labels with a unique visible number
+                // and print the original text in the message, not just the keyboard.
+                if (mb_strwidth($label) > 23) {
+                    $n = count($legend) + 1;
+                    $legend[] = "№$n — " . $original;
+                    $prefix = "№$n · ";
+                    $label = $prefix . mb_strimwidth($label, 0, 23 - mb_strwidth($prefix), '…');
+                    $canPair = false;
+                }
+                if (mb_strwidth($label) > 11) { $canPair = false; }
+                $rendered[] = ['type'=>'callback','text'=>"$icon $label",'payload'=>$payload];
+            }
+            if ($canPair) { $buttons[]=$rendered; }
+            else { foreach ($rendered as $button) { $buttons[]=[$button]; } }
+        }
+        if ($legend) {
+            $details = "\n\n" . implode("\n", $legend);
+            // MAX messages have a 4000-character limit. Preserve the numbered
+            // legend before the introductory text if the screen is unusually long.
+            if (mb_strlen($details) < 4000) {
+                $text = mb_substr($text,0,4000-mb_strlen($details)) . $details;
+            } else {
+                $text = mb_substr($text,0,300) . mb_substr($details,0,3700);
+            }
         }
         return ['text' => mb_substr($text, 0, 4000), 'attachments' => $buttons ? [[
             'type' => 'inline_keyboard',
@@ -155,7 +199,7 @@ final class Dialog
         $run['catalog_return'] = $run['list_screen'] = '/photo-results ' . $page;
         $rows = [];
         foreach (array_slice($matches, $page * 8, 8) as $asset) {
-            $rows[] = [[mb_substr($asset['name'], 0, 45) . ' · ' . $asset['number'],
+            $rows[] = [[$asset['name'] . ' · ' . $asset['number'],
                 '/catalog-asset ' . $asset['type'] . ' ' . $asset['id'], self::assetIcon($asset['type'])]];
         }
         $nav = [];
@@ -442,7 +486,7 @@ final class Dialog
             $rows=[];
             foreach ($assets as $asset) {
                 $type=$asset['type'];
-                $rows[]=[[mb_substr($asset['name'],0,50).' · '.$type::getTypeName(1).' · '.$asset['id'],
+                $rows[]=[[$asset['name'].' · '.$type::getTypeName(1).' · '.$asset['id'],
                     '/catalog-asset '.$type.' '.$asset['id'],self::assetIcon($type)]];
             }
             $nav=[]; $key="$index:$cursor";
@@ -480,7 +524,7 @@ final class Dialog
             }
             foreach ($assets as $asset) {
                 $type = $asset['type'];
-                $rows[] = [[mb_substr($asset['name'], 0, 60) . ' · ' . $asset['id'],
+                $rows[] = [[$asset['name'] . ' · ' . $asset['id'],
                     '/catalog-asset ' . $type . ' ' . $asset['id'], self::assetIcon($type)]];
             }
             $navigation = [];
@@ -645,7 +689,7 @@ final class Dialog
             $run['list_screen']=$text;
             $rows = [];
             foreach (array_slice($progress['entries'], 0, 8) as $asset) {
-                $rows[] = [[mb_substr($asset['name'],0,45) . ' · ' . ($asset['number'] ?: 'без инв. №'),
+                $rows[] = [[$asset['name'] . ' · ' . ($asset['number'] ?: 'без инв. №'),
                     '/catalog-asset ' . $asset['type'] . ' ' . $asset['id'], self::assetIcon($asset['type'])]];
             }
             $run['catalog_return'] = $text;

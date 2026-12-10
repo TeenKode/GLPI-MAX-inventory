@@ -234,12 +234,19 @@ final class LabelEditor
             $value = $draft['values'][$field];
             $before = $draft['original'][$field];
             $text[] = "$label: " . ($before === '' ? '—' : $before) . ($before !== $value ? ' → ' . ($value === '' ? '—' : $value) : '');
-            $row = [[$label, "/label-field $revision $field", '✏️']];
-            if (!empty($draft['bulk_ocr'][$field])) { $row[] = ['Из фото (' . count($draft['bulk_ocr'][$field]) . ')', "/label-use-ocr $revision $field", '📷']; }
-            $rows[] = $row;
+            $rows[] = [[$label, "/label-field $revision $field", '✏️']];
+            if (!empty($draft['bulk_ocr'][$field])) {
+                $caption = match ($field) {
+                    'number'=>'Из фото: номер',
+                    'inventoryBarcode'=>'Из фото: штрихкод',
+                    default=>'Из фото: имя',
+                };
+                $rows[] = [[$caption, "/label-use-ocr $revision $field", '📷']];
+            }
         }
         $rows[] = [['Распознать всю наклейку', "/label-all $revision", '📷']];
-        $rows[] = [['Прикрепить фото имущества', "/label-photo $revision equipment"], ['Прикрепить фото наклейки', "/label-photo $revision label"]];
+        $rows[] = [['Фото имущества', "/label-photo $revision equipment", '📷']];
+        $rows[] = [['Фото наклейки', "/label-photo $revision label", '🏷️']];
         if ($draft['values'] !== $draft['original']) {
             $rows[] = [[isset($draft['label_photo']) ? 'Сохранить данные и фото' : 'Подтвердить и сохранить', "/label-save $revision"]];
         }
