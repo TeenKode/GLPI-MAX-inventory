@@ -50,8 +50,8 @@ try {
     if (!Plugin::isPluginActive('mobilescan')) {
         throw new RuntimeException('Activate GLPI Inventory in GLPI');
     }
-    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.8.2', '<')) {
-        throw new RuntimeException('GLPI Inventory 0.8.2 requires active Fields');
+    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.8.3', '<')) {
+        throw new RuntimeException('GLPI Inventory 0.8.3 requires active Fields');
     }
     require_once Plugin::getPhpDir('mobilescan') . '/inc/service.php';
     foreach (['Max', 'Inventory', 'Labels', 'LabelEditor', 'Dialog', 'Settings'] as $class) {
@@ -87,7 +87,24 @@ try {
         }
     }
     $max = new Max($settings['token'], $config['ca_bundle']);
-    $scratch = getenv('RUNTIME_DIRECTORY') ?: $directory;
+    // Refuse to stage image data on persistent storage, including CLI runs.
+    $scratch = realpath(getenv('RUNTIME_DIRECTORY') ?: '/run/glpi-max-inventory');
+    if ($scratch===false || !is_dir($scratch) || !is_writable($scratch)) {
+        throw new RuntimeException('Missing writable MAX runtime directory');
+    }
+    $fs=[];$exit=1;
+    exec('/usr/bin/stat -f -c %T -- '.escapeshellarg($scratch),$fs,$exit);
+    if ($exit!==0 || ($fs[0]??'')!=='tmpfs') {
+        throw new RuntimeException('MAX photo runtime directory must be on tmpfs');
+    }
+    // The worker lock is held; remove only our tempnam files left by a crash.
+    foreach (array_unique([$scratch,$directory]) as $tempDir) {
+        foreach (glob($tempDir.'/{photo-,attachment-}*',GLOB_BRACE)?:[] as $file) {
+            if (preg_match('/\\A(?:photo-|attachment-)[a-zA-Z0-9]{6}\\z/',basename($file)) && is_file($file) && !is_link($file)) {
+                if (!unlink($file)) { throw new RuntimeException('Cannot clean stale MAX photo'); }
+            }
+        }
+    }
     $dialog = new Dialog($max, $scratch, $settings['mobile_scan_url'] ?? $config['mobile_scan_url'] ?? '');
     $me = (string) ($max->call('/me')['user_id'] ?? '');
     if ($me === '') {
@@ -97,7 +114,7 @@ try {
         throw new RuntimeException('State directory belongs to a different MAX bot');
     }
     $state['bot'] = $me;
-    fwrite(STDOUT, "GLPI Inventory 0.8.2 MAX ready\n");
+    fwrite(STDOUT, "GLPI Inventory 0.8.3 MAX ready\n");
     if (in_array('--check', $argv, true)) {
         exit(0);
     }
@@ -121,6 +138,12 @@ while (true) {
         if (Settings::revision() !== $revision) {
             exit(0);
         }
+        $pruned=$state;
+        foreach ($pruned['runs'] as &$storedRun) {
+            \GlpiPlugin\Maxinventory\LabelEditor::expirePhotos($storedRun,time());
+        }
+        unset($storedRun);
+        if ($pruned!==$state) { saveMaxInventoryState($statePath,$pruned); $state=$pruned; }
         $query = ['timeout' => 25, 'limit' => 10, 'types' => 'message_created,bot_started,message_callback'];
         if ($state['marker'] !== null) {
             $query['marker'] = $state['marker'];

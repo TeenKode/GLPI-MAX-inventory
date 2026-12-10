@@ -8,7 +8,7 @@ cd "$root"
 [[ -f bin/console && -d plugins/mobilescan && -d plugins/fields && -f "$src/mobilescan/setup.php" ]]
 (cd "$src/mobilescan" && sha256sum -c SHA256SUMS >/dev/null)
 console(){ runuser -u www-data -- php bin/console "$@"; }
-backup=$(mktemp -d /root/glpi-inventory-082-backup-XXXXXXXX)
+backup=$(mktemp -d /root/glpi-inventory-083-backup-XXXXXXXX)
 unit=glpi-max-inventory.service
 override=/etc/systemd/system/$unit.d/90-inventory-merged.conf
 trap 'echo "UPDATE FAILED. Backup: $backup. Do not remove it; review errors before restarting." >&2' ERR
@@ -39,6 +39,9 @@ if ((has_service)); then
  install -d -m 0755 "$(dirname "$override")"
  cat > "$override" <<EOF
 [Service]
+RuntimeDirectory=glpi-max-inventory
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
 ExecStart=
 ExecStart=/usr/bin/php -d memory_limit=128M $root/plugins/mobilescan/bin/worker.php /etc/glpi-max-inventory/config.json
 EOF

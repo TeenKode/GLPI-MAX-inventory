@@ -1,4 +1,4 @@
-# GLPI Inventory 0.8.2
+# GLPI Inventory 0.8.3
 
 GLPI 12 / Fields 1.25.1. Unified web scanner + MAX polling worker; installation directory remains `mobilescan`. The former `maxinventory` plugin is deactivated and backed up. No uninstall or database-table removal. Existing MAX config, cursor and service are preserved. A systemd override points the existing service to the merged worker. The installer copies the old encrypted config into the new secured context without removing the old copy.
 
@@ -17,3 +17,7 @@ After installing, verify the plugin, scanner, MAX login and an inventory update 
 ## 0.8.2
 
 Адаптация всех кнопок MAX к узкому экрану: длинные действия на отдельной строке, компактная навигация, раздельные кнопки фото и OCR, расшифровка длинных названий в тексте сообщения.
+
+## 0.8.3
+
+OCR в MAX и веб-сканере по умолчанию сохраняет только реквизиты. Фотография прикрепляется по отдельному выбору. MAX использует tmpfs; ссылки на снимки удаляются через 10 минут. Совпадающие SHA256 сохранённых JPEG одной карточки переиспользуют существующий документ независимо от пользователя и категории. Старые документы не удаляются автоматически. Различные перекодировки одного снимка могут иметь разные SHA256.
