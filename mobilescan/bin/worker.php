@@ -285,7 +285,7 @@ while (true) {
                         :$inventory->selectDivision((int)$run['division_id']);}
                     catch(DomainException $e){
                         // Do not silently widen a removed/inaccessible location scope.
-                        if(!preg_match('/\\A\\/division-(?:page|select|entity|search|clear)(?: |$)/',$body['text']??'')&&($body['text']??'')!=='/start'&&empty($run['division_prompt'])){
+                        if(!preg_match('/\\A\\/division-(?:page|select|entity|search|clear)(?: |$)/',$body['text']??'')&&($body['text']??'')!=='/start'&&(empty($run['division_prompt'])||str_starts_with(trim($body['text']??''),'/')||trim($body['text']??'')==='')){
                             throw new DomainException('Рабочее подразделение недоступно. Выберите его заново.');
                         }
                     }
