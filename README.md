@@ -1,4 +1,4 @@
-# GLPI Inventory 0.9.5
+# GLPI Inventory 0.9.6
 
 GLPI 12 / Fields 1.25.1. Unified web scanner + MAX polling worker; installation directory remains `mobilescan`. The former `maxinventory` plugin is deactivated and backed up. No uninstall or database-table removal. Existing MAX config, cursor and service are preserved. A systemd override points the existing service to the merged worker. The installer copies the old encrypted config into the new secured context without removing the old copy.
 
@@ -49,3 +49,7 @@ MAX: глобальный фильтр по выбранному местопо�
 ## 0.9.5
 
 MAX: поиск подразделений по названию, сущности и ID; выбор целой сущности GLPI или ветки местоположений. Одинаковые названия различаются по сущности и ID, записи GLPI не объединяются и не удаляются. Фильтрация сущности охватывает доступные дочерние сущности и активы без местоположения. Сохраняется глобальная проверка дубликатов.
+
+## 0.9.6
+
+MAX: глобальный выбор только сущностей GLPI; этажи и кабинеты остаются в поиске местоположений. Короткие названия подразделений, поиск по имени, полному пути и ID; совпадающие имена различаются по пути и ID. Сохранённый выбор местоположения переводится в его доступную сущность, незавершённая проверка и черновик сохраняются. Недоступная прежняя сущность не расширяет фильтр автоматически. Старые кнопки выбора этажа возвращают к списку подразделений.

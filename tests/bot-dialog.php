@@ -16,10 +16,10 @@ final class Labels {
 final class Inventory {
     public array $calls = [];
     public function divisionOptions(int $offset=0,int $limit=9,string $query=''):array{
-        $items=[['name'=>'Школа','id'=>3,'entity'=>false],['name'=>'Детский сад','id'=>4,'entity'=>true]];
+        $items=[['name'=>'Школа','id'=>3,'entity'=>true],['name'=>'Детский сад','id'=>4,'entity'=>true]];
         return array_values(array_filter($items,fn($v)=>$query===''||mb_stripos($v['name'],$query)!==false));
     }
-    public function selectEntityDivision(int $id):string{return 'Детский сад';}
+    public function selectEntityDivision(int $id):string{return $id===3?'Школа':'Детский сад';}
     public function selectDivision(int $id):string{return $id===3?'Школа':'';}
     public function inDivision(int $room):bool{return true;}
     public array $saved = [];
@@ -293,10 +293,10 @@ $blocked=$send(click($editor,'/conn '));
 check(isset($run['editor']) && $run['editor']['values']!==$run['editor']['original'],'connection discarded dirty draft');
 echo "Bot dialog scenarios passed\n";
 
-$run=[];$send('/start');$send('/division-page 0');$chosen=$send('/division-select 3');check($run['division_id']===3&&str_contains($chosen['text'],'Школа'),'division choice');$send('/inventory');$send('/room 2');check($run['division_id']===3,'inventory start lost scope');$send('/division-select 0');check($run['division_id']===3,'active inventory scope changed');$send('/finish-confirm '.$run['uuid']);check($run['division_id']===3,'inventory finish lost scope');$send('/division-select 0');check($run['division_id']===0,'scope reset');
+$run=[];$send('/start');$page=$send('/division-page 0');check(in_array('/division-entity 3',payloads($page),true)&&!in_array('/division-select 3',payloads($page),true),'location shown in division menu');$stale=$send('/division-select 3');check(in_array('/division-entity 3',payloads($stale),true)&&!isset($run['division_entity']),'old location callback selected a scope');$chosen=$send('/division-entity 3');check($run['division_entity']===3&&str_contains($chosen['text'],'Школа'),'division choice');$send('/inventory');$send('/room 2');check($run['division_entity']===3,'inventory start lost scope');$send('/division-select 0');check($run['division_entity']===3,'active inventory scope changed');$send('/finish-confirm '.$run['uuid']);check($run['division_entity']===3,'inventory finish lost scope');$send('/division-select 0');check($run['division_id']===0&&!isset($run['division_entity']),'scope reset');
 
 $run=[];$page=$send('/division-page 0');check(in_array('/division-search',payloads($page),true),'no division search');
-$send('/division-search');$page=$send('сад');check(str_contains($page['text'],'Поиск: «сад»')&&in_array('/division-entity 4',payloads($page),true)&&!in_array('/division-select 3',payloads($page),true),'division search did not filter');
+$send('/division-search');$page=$send('сад');check(str_contains($page['text'],'Поиск: «сад»')&&in_array('/division-entity 4',payloads($page),true)&&!in_array('/division-entity 3',payloads($page),true),'division search did not filter');
 $chosen=$send('/division-entity 4');check($run['division_entity']===4&&str_contains($chosen['text'],'Детский сад'),'entity selection');
 $send('/inventory');$send('/room 2');check($run['division_entity']===4,'entity scope lost on start');
 $send('/finish-confirm '.$run['uuid']);check($run['division_entity']===4,'entity scope lost on finish');

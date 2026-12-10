@@ -65,7 +65,12 @@ namespace {
     $inv->selectDivision(0);
     check($inv->canEdit('Printer',3),'scope reset did not restore allowed asset');
     check($inv->divisions()[10]!==$inv->divisions()[20],'same-name location labels indistinguishable');
-    check(array_keys($inv->divisionOptions(0,9,'Garden'))===['e:2','l:20'],'search by entity must find entity and branch');
+    check(array_keys($inv->divisionOptions(0,9,'Garden'))===['e:2'],'search must find only entity');
+    check(array_keys($inv->divisionOptions())===['e:0','e:1','e:2'],'global menu contains location');
+    check($inv->divisionOptions()['e:1']['name']==='School','short entity label');
+    check($inv->divisionEntityForLocation(11)===1&&$inv->divisionEntityForLocation(21)===2,'legacy location migration');
+    try{$inv->divisionEntityForLocation(999);throw new \RuntimeException('missing location accepted');}catch(\DomainException $e){}
+    check($inv->selectEntityDivision(0)==='Root','root entity selection');
     check($inv->selectEntityDivision(1)==='School','entity label');
     check($inv->inDivision(11)&&!$inv->inDivision(21),'entity rooms');
     check(!$inv->canEdit('Printer',3)&&$inv->canEdit('Computer',1),'entity editing isolation');

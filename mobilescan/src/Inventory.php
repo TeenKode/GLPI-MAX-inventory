@@ -44,15 +44,19 @@ final class Inventory
     public function divisionOptions(int $offset=0,int $limit=9,string $query=''): array
     {
         $out=[];
-        $entities=$this->entityRows();
-        foreach($entities as $id=>$r){
-            $name=self::entityName($r);
-            if(self::divisionMatches($name,$query,$id)){
-                $out['e:'.$id]=['name'=>'🏫 '.$name.' · #'.$id,'id'=>$id,'entity'=>true];
-            }
+        $entities=$this->entityRows();$counts=[];
+        foreach($entities as $r){
+            $key=mb_strtolower(trim(plugin_mobilescan_text($r['name'])));
+            $counts[$key]=($counts[$key]??0)+1;
         }
-        foreach($this->divisions(0,PHP_INT_MAX,$query) as $id=>$name){
-            $out['l:'.$id]=['name'=>$name,'id'=>$id,'entity'=>false];
+        foreach($entities as $id=>$r){
+            $name=plugin_mobilescan_text($r['name'])?:self::entityName($r);
+            $full=self::entityName($r);
+            if(!self::divisionMatches($full.' '.$name,$query,$id)){continue;}
+            // Keep ordinary school names short. Distinguish real duplicate
+            // entity names by their path and stable ID, never merge records.
+            if(($counts[mb_strtolower(trim($name))]??0)>1){$name=$full.' · #'.$id;}
+            $out['e:'.$id]=['name'=>$name,'id'=>$id,'entity'=>true];
         }
         return array_slice($out,$offset,$limit,true);
     }
@@ -86,6 +90,17 @@ final class Inventory
         return array_slice($out,$offset,$limit,true);
     }
 
+    // Upgrade a saved location selection to its owning, authorized entity.
+    // A missing location/entity is an error, not an implicit all-entities reset.
+    public function divisionEntityForLocation(int $id): int
+    {
+        $rows=$this->locationRows();
+        if(!isset($rows[$id])){throw new \DomainException('Прежнее подразделение недоступно.');}
+        $entity=(int)$rows[$id]['entities_id'];
+        if(!isset($this->entityRows()[$entity])){throw new \DomainException('Подразделение недоступно.');}
+        return $entity;
+    }
+
     public function selectEntityDivision(int $id): string
     {
         $rows=$this->entityRows();
@@ -101,7 +116,7 @@ final class Inventory
         foreach($this->locationRows() as $rid=>$row){if(isset($seen[(int)$row['entities_id']])){$rooms[]=$rid;}}
         $this->divisionRooms=null;$this->divisionPath='';$this->divisionId=0;
         $this->divisionEntities=array_keys($seen);$this->entityRooms=$rooms;
-        return $this->divisionName=self::entityName($rows[$id]);
+        return $this->divisionName=plugin_mobilescan_text($rows[$id]['name'])?:self::entityName($rows[$id]);
     }
 
     public function selectDivision(int $id): string
