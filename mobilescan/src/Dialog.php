@@ -312,7 +312,7 @@ final class Dialog
         // Division search has its own state and never enters asset search/editor.
         if($text==='/division-search'){
             $run['division_prompt']=true;
-            return $this->screen('🔎 Введите название подразделения, сущности, этажа или ID.',[[['Назад','/division-page 0']]]);
+            return $this->screen('🔎 Введите название подразделения или ID сущности GLPI.',[[['Назад','/division-page 0']]]);
         }
         if($text==='/division-clear'){
             unset($run['division_query'],$run['division_prompt']);$text='/division-page 0';
@@ -329,14 +329,14 @@ final class Dialog
             if($query!==''){$rows[]=[['Сбросить поиск','/division-clear']];}
             $rows[]=[['Все подразделения','/division-select 0','🏫']];
             foreach(array_slice($choices,0,8,true) as $choice){
-                $rows[]=[[$choice['name'],($choice['entity']?'/division-entity ':'/division-select ').$choice['id'],$choice['entity']?'🏫':'📍']];
+                $rows[]=[[$choice['name'].((isset($run['division_entity'])&&(int)$run['division_entity']===$choice['id'])?' ✓':''),'/division-entity '.$choice['id'],'🏫']];
             }
             $nav=[];
             if($page>0){$nav[]=['Предыдущая страница','/division-page '.($page-1)];}
             if(count($choices)>8){$nav[]=['Следующая страница','/division-page '.($page+1)];}
             if($nav){$rows[]=$nav;}
             $rows[]=[['Назад','/start']];
-            $title='Выберите подразделение GLPI (сущность) или ветку местоположений.';
+            $title='🏫 Выберите рабочее подразделение.';
             if($query!==''){$title.="\nПоиск: «{$query}»";}
             if(!$choices){$title.="\nСовпадений нет.";}
             return $this->screen($title,$rows);
@@ -347,7 +347,12 @@ final class Dialog
                 return self::reply('Сначала завершите работу с текущими реквизитами.',[[['К реквизитам','/label-view '.$run['editor']['revision']]]]);
             }
             $id=(int)$m[2];$entity=$m[1]==='entity';
-            $name=$entity?$inventory->selectEntityDivision($id):$inventory->selectDivision($id);
+            // Old keyboards must not silently restore a location scope.
+            if(!$entity&&$id!==0){
+                unset($run['division_query'],$run['division_prompt']);
+                return $this->handle(['text'=>'/division-page 0','mid'=>$message['mid']],$inventory,$run);
+            }
+            $name=$entity?$inventory->selectEntityDivision($id):$inventory->selectDivision(0);
             $run=array_intersect_key($run,['last_report'=>true,'last_run'=>true,'division_reports'=>true]);
             $run['mode']='home';$run['division_id']=$entity?0:$id;
             if($entity){$run['division_entity']=$id;}
