@@ -178,7 +178,7 @@ final class LabelEditor
                 ]);
             }
             if ($mode === 'all') {
-                try { $result = Labels::inspect($this->max->photo($url), $this->directory); }
+                try { $result = Labels::inspect($this->max->photo($url), $this->directory, true); }
                 catch (\DomainException | \RuntimeException $e) { return $this->view($draft,'Фото не удалось распознать. Попробуйте ещё раз.'); }
                 $names = $result['names'] ?? array_values(array_filter(explode("\n", $result['text']), static fn(string $line): bool =>
                     preg_match('/\pL/u',$line) && !preg_match('/\A(?:инв\b|инвентарн|inventory)/iu',$line)));

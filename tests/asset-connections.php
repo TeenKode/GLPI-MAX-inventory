@@ -5,15 +5,17 @@ namespace Glpi\Asset {
     }
 }
 namespace {
+    final class Session {public static function getActiveEntities():array{return [0];}}
+    function plugin_mobilescan_text($value):string{return (string)$value;}
     final class Computer { public static function canView(): bool{return true;} }
     final class Monitor { public static function canView(): bool{return true;} }
     final class Printer { public static function canView(): bool{return true;} }
     final class Peripheral { public static function canView(): bool{return true;} }
     final class HiddenAsset { public static function canView(): bool{return false;} }
-    final class PluginMobilescanError extends \RuntimeException { public function __construct(public int $status){parent::__construct('denied');} }
+    final class PluginMobilescanError extends \RuntimeException { public function __construct(string $message='denied',public int $status=400){parent::__construct($message);} }
     function plugin_mobilescan_load(string $type,int $id,bool $write=false,bool $requireNumber=true): object {
-        if($id===99){throw new PluginMobilescanError(403);}
-        return (object)['fields'=>['id'=>$id,'name'=>$type.' '.$id]];
+        if($id===99){throw new PluginMobilescanError('denied',403);}
+        return (object)['fields'=>['id'=>$id,'name'=>$type.' '.$id,'locations_id'=>in_array($id,[1,2,5],true)?11:21]];
     }
     function plugin_mobilescan_pack(string $type,array $fields,array $types): array {
         return ['type'=>$type,'id'=>$fields['id'],'name'=>$fields['name'],'typeLabel'=>$types[$type]];
@@ -21,6 +23,15 @@ namespace {
     final class FakeDB {
         public array $rows=[];
         public function request(array $q): array{
+            if($q['FROM']==='glpi_locations'){
+                return [
+                    ['id'=>10,'locations_id'=>0,'name'=>'School','completename'=>'School'],
+                    ['id'=>11,'locations_id'=>10,'name'=>'Room 1','completename'=>'School > Room 1'],
+                    ['id'=>12,'locations_id'=>11,'name'=>'Store','completename'=>'School > Room 1 > Store'],
+                    ['id'=>20,'locations_id'=>0,'name'=>'Garden','completename'=>'Garden'],
+                    ['id'=>21,'locations_id'=>20,'name'=>'Room 2','completename'=>'Garden > Room 2'],
+                ];
+            }
             if($q['FROM']!=='glpi_assets_assets_peripheralassets'){throw new \RuntimeException('wrong table');}
             return array_values(array_filter($this->rows,static function($row)use($q){foreach($q['WHERE'] as $k=>$v){if($row[$k]!==$v){return false;}}return true;}));
         }
@@ -41,5 +52,12 @@ namespace {
     check($keys($inv->connections('Monitor',2))===['Computer:1'],'monitor reverse failed');
     check($keys($inv->connections('Peripheral',5))===['Computer:1'],'peripheral reverse failed');
     check($inv->connections('Computer',7)===[],'empty list failed');
-    echo "Native relation traversal tests passed\n";
+    check(array_keys($inv->divisions())===[10,11,20],'division menu must exclude leaf rooms');
+    check($inv->selectDivision(10)==='School','scope label');
+    check($inv->inDivision(10)&&$inv->inDivision(11)&&$inv->inDivision(12)&&!$inv->inDivision(21),'scope must contain descendants only');
+    check($keys($inv->connections('Computer',1))===['Monitor:2','Peripheral:5'],'cross-division connections leaked');
+    check(!$inv->canEdit('Printer',3),'out-of-scope direct editing allowed');
+    $inv->selectDivision(0);
+    check($inv->canEdit('Printer',3),'scope reset did not restore allowed asset');
+    echo "Native relation traversal and division scope tests passed\n";
 }

@@ -15,6 +15,9 @@ final class Labels {
 }
 final class Inventory {
     public array $calls = [];
+    public function divisions(int $offset=0,int $limit=9):array{return [3=>'Школа',4=>'Детский сад'];}
+    public function selectDivision(int $id):string{return $id===3?'Школа':'';}
+    public function inDivision(int $room):bool{return true;}
     public array $saved = [];
     public array $attached = [];
     public function catalogTypes(): array { return [TestAsset::class=>'Компьютер']; }
@@ -104,7 +107,7 @@ $send=function(string $text,array $attachments=[]) use ($dialog,$inv,&$run,&$mid
     return $reply;
 };
 $home=$send('/start');
-check(payloads($home)===['/search','/edit-data','/inventory','/reports','/mobile-scan'],'home has duplicate or missing buttons');
+check(payloads($home)===['/division-page 0','/search','/edit-data','/inventory','/reports','/mobile-scan'],'home has duplicate or missing buttons');
 check($run['uuid']===$uuid,'home cleared running inventory');
 $send('/search');
 $results=$send('54321');
@@ -285,3 +288,5 @@ $editor=$send('new-number');
 $blocked=$send(click($editor,'/conn '));
 check(isset($run['editor']) && $run['editor']['values']!==$run['editor']['original'],'connection discarded dirty draft');
 echo "Bot dialog scenarios passed\n";
+
+$run=[];$send('/start');$send('/division-page 0');$chosen=$send('/division-select 3');check($run['division_id']===3&&str_contains($chosen['text'],'Школа'),'division choice');$send('/inventory');$send('/room 2');check($run['division_id']===3,'inventory start lost scope');$send('/division-select 0');check($run['division_id']===3,'active inventory scope changed');$send('/finish-confirm '.$run['uuid']);check($run['division_id']===3,'inventory finish lost scope');$send('/division-select 0');check($run['division_id']===0,'scope reset');
