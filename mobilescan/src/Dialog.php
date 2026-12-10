@@ -282,7 +282,6 @@ final class Dialog
         }
         if ($text === '/check') {
             if (isset($run['uuid'])) {
-                $run['mode'] = 'inventory';
                 $text = '/report ' . $run['uuid'];
             } else {
                 $last = $run['last_report'] ?? null;
@@ -300,7 +299,7 @@ final class Dialog
                 return $this->menu('Нет проверки для просмотра.', $run);
             }
             $entries = $inventory->reportEntries($selected, $kind, (int) $page * 8);
-            $lines = [$kind === 'presence' ? '✅ Найденные активы' : '❔ Неизвестные наклейки'];
+            $lines = [$kind === 'presence' ? '✅ Проверенное имущество' : '❔ Неопознанные наклейки'];
             foreach (array_slice($entries, 0, 8) as $row) {
                 $lines[] = $kind === 'presence' ? $row['name'] . ' · ID ' . $row['items_id'] : $row['code'];
             }
@@ -558,7 +557,7 @@ final class Dialog
             }
             $inventory->recordUnknown($run, $unknown['code'], $unknown['choice']);
             unset($run['unknown']);
-            return $this->menu('Неизвестная наклейка записана в журнал инвентаризации.', $run);
+            return $this->menu('Неопознанная наклейка записана в журнал инвентаризации.', $run);
         }
         if (preg_match('/\A\/found ([a-f0-9]{8})-(10|[1-9])\z/', $text, $parts)) {
             if (($run['mode'] ?? '') !== 'inventory') { return $this->home('Сначала продолжите инвентаризацию.', $run); }
@@ -638,7 +637,7 @@ final class Dialog
         $run['choice'] = substr(hash('sha256', $message['mid']), 0, 8);
         $run['match_policy'] = 2;
         $lines = [$photoMatch ? '🔎 Инвентарный номер и штрихкод на фото совпали с карточкой GLPI. Сверьте актив перед отметкой.'
-            : '🔎 Сверьте актив и нажмите «Подтвердить наличие».'];
+            : '🔎 Сверьте имущество и нажмите «Подтвердить наличие».'];
         $rows = [];
         foreach ($run['matches'] as $index => $asset) {
             $number = $index + 1;

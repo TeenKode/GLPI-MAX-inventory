@@ -1,4 +1,4 @@
-# GLPI Inventory 0.7.0
+# GLPI Inventory 0.8.0
 
 GLPI 12 / Fields 1.25.1. Unified web scanner + MAX polling worker; installation directory remains `mobilescan`. The former `maxinventory` plugin is deactivated and backed up. No uninstall or database-table removal. Existing MAX config, cursor and service are preserved. A systemd override points the existing service to the merged worker. The installer copies the old encrypted config into the new secured context without removing the old copy.
 

@@ -39,6 +39,8 @@ jobs:
           find mobilescan/public -maxdepth 1 -name '*.js' -print0 | xargs -0 -n1 node --check
           bash -n install.sh
           bash -n tools/fetch-vendor.sh
+      - name: Test MAX menu and editor scenarios
+        run: php tests/bot-dialog.php
       - name: Restore and verify pinned offline dependencies
         run: bash tools/fetch-vendor.sh
       - name: Rebuild complete application checksum manifest
