@@ -24,6 +24,8 @@ final class LabelEditor
             }
             $run['editor'] = $inventory->labelDraft($matches[1], (int) $matches[2]);
             $run['editor']['revision'] = $this->revision($event);
+            $run['editor']['connections']=count($inventory->connections($matches[1],(int)$matches[2]));
+            $run['editor']['workplace']=($run['workplace_active']??null)===$matches[1].':'.$matches[2];
             return $this->view($run['editor']);
         }
         if (!isset($run['editor'])) {
@@ -31,15 +33,17 @@ final class LabelEditor
         }
         self::expirePhotos($run,time());
         $draft = &$run['editor'];
-        if (preg_match('/\A\/label-(view|cancel|save|field|read|choose|photo|attach|attach-ocr|skip-ocr|all|use-ocr) ([a-f0-9]{12})(?: (\w+))?\z/', $text, $parts)) {
+        if (preg_match('/\A\/label-(view|cancel|save|done|field|read|choose|photo|attach|attach-ocr|skip-ocr|all|use-ocr) ([a-f0-9]{12})(?: (\w+))?\z/', $text, $parts)) {
             [, $action, $revision] = $parts;
             $argument = $parts[3] ?? '';
             if ($revision !== $draft['revision']) {
                 return $this->view($draft, '⌛ Эта кнопка устарела. Проверьте текущий черновик.');
             }
             if ($action === 'skip-ocr' && !empty($draft['ocr_prompt'])) {
-                unset($run['editor']);
-                return $this->completed('✅ Реквизиты сохранены. Фото не прикреплено.');
+                return $this->finish($run,'✅ Реквизиты сохранены. Фото не прикреплено.');
+            }
+            if ($action==='done' && !empty($draft['workplace']) && $draft['values']===$draft['original'] && !self::fresh($draft['bulk_photo']??null,time())) {
+                return $this->finish($run,'✅ Карточка проверена без изменений.');
             }
             if (!empty($draft['ocr_prompt']) && !in_array($action,['attach-ocr','skip-ocr'],true)) {
                 return $this->photoQuestion($draft);
@@ -82,8 +86,7 @@ final class LabelEditor
                     unset($draft['input'],$draft['choices'],$draft['ocr_photo'],$draft['label_photo'],$draft['photo']);
                     return $this->photoQuestion($draft);
                 }
-                unset($run['editor']);
-                return $this->completed('✅ Реквизиты сохранены в GLPI.');
+                return $this->finish($run,'✅ Реквизиты сохранены в GLPI.');
             }
             if (in_array($action, ['field', 'read'], true) && isset(self::FIELDS[$argument])
                 && ($argument !== 'number' || $draft['has_number'])
@@ -123,8 +126,7 @@ final class LabelEditor
                 if (!self::fresh($photo,time())) {
                     unset($draft[$key]);
                     if ($question) {
-                        unset($run['editor']);
-                        return $this->completed('✅ Реквизиты сохранены. Срок действия ссылки на фото истёк; фото не прикреплено.');
+                        return $this->finish($run,'✅ Реквизиты сохранены. Срок действия ссылки на фото истёк; фото не прикреплено.');
                     }
                     return $this->view($draft,'⌛ Ссылка на фото устарела. Пришлите его снова.');
                 }
@@ -135,8 +137,7 @@ final class LabelEditor
                     return $this->photoQuestion($draft,'Не удалось прикрепить фото. Реквизиты уже сохранены. Попробуйте ещё раз или пропустите.');
                 }
                 if ($question) {
-                    unset($run['editor']);
-                    return $this->completed(!empty($result['already'])?'ℹ️ Фото уже прикреплено. Дубликат не создан.':'✅ Реквизиты и фото наклейки сохранены в GLPI.');
+                    return $this->finish($run,!empty($result['already'])?'ℹ️ Фото уже прикреплено. Дубликат не создан.':'✅ Реквизиты и фото наклейки сохранены в GLPI.');
                 }
                 unset($draft[$key],$draft['label_photo'],$draft['ocr_photo']);
                 if (isset($draft['bulk_photo']) && $draft['bulk_photo']['url']===$photo['url']) { unset($draft['bulk_photo']); }
@@ -266,6 +267,11 @@ final class LabelEditor
         if (self::fresh($draft['photo']??null,time())) {
             $rows[] = [['Прикрепить фото повторно', "/label-attach $revision"]];
         }
+        if(!empty($draft['workplace']) && $draft['values']===$draft['original'] && !self::fresh($draft['bulk_photo']??null,time())) {
+            $rows[]=[['Готово без изменений',"/label-done $revision",'✅']];
+        }
+        $rows[]=[['Соединения ('.($draft['connections']??0).')','/conn '.$draft['type'].' '.$draft['id'],'🔗']];
+        if(empty($draft['workplace'])){$rows[]=[['Заполнить рабочее место','/workplace '.$draft['type'].' '.$draft['id'],'📋']];}
         $rows[] = [[($draft['values'] === $draft['original'] ? 'Назад' : 'Отмена'), "/label-cancel $revision"]];
         return Dialog::reply(implode("\n", $text), $rows);
     }
@@ -279,9 +285,21 @@ final class LabelEditor
         ]);
     }
 
-    private function completed(string $message): array
+    private function finish(array &$run,string $message): array
     {
-        return Dialog::reply($message, [[['Назад','/catalog-return']],[['Следующая карточка','/search-return']],[['Главное меню','/start']]]);
+        $draft=$run['editor'];unset($run['editor']);
+        $rows=[];
+        if(!empty($draft['workplace'])){
+            $run['workplace_done'][$draft['type'].':'.$draft['id']]=true;
+            $run['workplace_done']=array_slice($run['workplace_done'],-1000,null,true);
+            $rows[]=[['Следующее имущество','/workplace-next','➡️']];
+            $rows[]=[['Рабочее место','/workplace-list','📋']];
+        }
+        $rows[]=[['Соединения ('.($draft['connections']??0).')','/conn '.$draft['type'].' '.$draft['id'],'🔗']];
+        $rows[]=[['Назад','/catalog-return']];
+        $rows[]=[['Следующая карточка','/search-return']];
+        $rows[]=[['Главное меню','/start']];
+        return Dialog::reply($message,$rows);
     }
 
     private static function fresh(mixed $photo,int $now): bool

@@ -39,6 +39,10 @@ final class Inventory {
             'serial'=>'SERIAL','inventoryBarcode'=>'54321','inventoryName'=>'Компьютер учителя',
             'entity'=>'Школа','location'=>'Кабинет 2','locations_id'=>2];
     }
+    public function connections(string $type,int $id): array {
+        $ids=$id===7?range(8,17):[7];
+        return array_map(fn($id)=>$this->catalogAsset($type,$id),$ids);
+    }
     public function canEdit(string $type,int $id): bool { return true; }
     public function labelDraft(string $type,int $id): array {
         $v=['number'=>'111','inventoryBarcode'=>'','inventoryName'=>''];
@@ -252,4 +256,32 @@ foreach ($keyboard as $row) {
     foreach ($row as $button) { check(mb_strwidth($button['text'])<=27,'button too long'); }
     if (count($row)>1) { foreach ($row as $button) { check(mb_strwidth($button['text'])<=15,'paired button too long'); } }
 }
+$send('/search');
+$send('PC-7');
+$card=$send('/catalog-asset '.TestAsset::class.' 7');
+$list=$send(click($card,'/conn '));
+check(in_array('/conn-page 1',payloads($list),true),'connections not paginated');
+$list=$send('/conn-page 1');
+$child=$send(click($list,'/conn-open '));
+check(in_array('/catalog-return',payloads($child),true),'child missing back');
+$list=$send('/catalog-return');
+check(str_contains($list['text'],'Страница 2'),'connection back lost page');
+$send('/conn-search');
+$list=$send('PC-7');
+check(str_contains($list['text'],'Поиск: PC-7'),'connections search lost query');
+$send('/conn-source');
+$send('/edit-data');
+$send('PC-7');
+$editor=$send('/catalog-asset '.TestAsset::class.' 7');
+$work=$send(click($editor,'/workplace '));
+check(str_contains($work['text'],'Обработано: 0 из 11'),'workplace missing devices');
+$editor=$send('/workplace-next');
+$finished=$send(click($editor,'/label-done '));
+check(isset($run['workplace_done'][TestAsset::class.':7']),'workplace completion not recorded');
+$editor=$send('/workplace-next');
+check($run['editor']['id']!==7,'workplace next repeated processed card');
+$field=$send(click($editor,'/label-field '));
+$editor=$send('new-number');
+$blocked=$send(click($editor,'/conn '));
+check(isset($run['editor']) && $run['editor']['values']!==$run['editor']['original'],'connection discarded dirty draft');
 echo "Bot dialog scenarios passed\n";
