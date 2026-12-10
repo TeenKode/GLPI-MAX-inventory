@@ -77,7 +77,7 @@ final class Inventory
             $pattern = self::searchPattern($query);
             $where['OR'] = ['completename' => ['LIKE', $pattern], 'name' => ['LIKE', $pattern], 'room' => ['LIKE', $pattern]];
             if (preg_match('/\A[1-9]\d{0,9}\z/', $query)) {
-                $where['OR']['id'] = (int) $query;
+                $where['OR'][] = ['id' => (int) $query];
             }
         }
         foreach ($DB->request([
@@ -142,7 +142,7 @@ final class Inventory
                 }
             }
             if (preg_match('/\A[1-9]\d{0,9}\z/', $query)) {
-                $where['OR']['id'] = (int) $query;
+                $where['OR'][] = ['id' => (int) $query];
             }
             $c = plugin_mobilescan_fields_config();
             $fieldsTable = plugin_mobilescan_fields_table($type, $c);
@@ -342,7 +342,7 @@ final class Inventory
         ], 'unknown', $this->types);
     }
 
-    public function find(string $code, ?int $room, string $by = 'either'): array
+    public function find(string $code, ?int $room, string $by = 'either', bool $requireNumber = true): array
     {
         global $DB;
         if ($code === '' || mb_strlen($code) > 255 || preg_match('/[\x00-\x1f\x7f]/u', $code)) {
@@ -382,7 +382,7 @@ final class Inventory
                 'ORDER' => 'id',
             ]) as $row) {
                 try {
-                    $item = plugin_mobilescan_load($type, (int) $row['id']);
+                    $item = plugin_mobilescan_load($type, (int) $row['id'], false, $requireNumber);
                 } catch (\PluginMobilescanError $error) {
                     if ($error->status !== 403) {
                         throw $error;
@@ -397,7 +397,7 @@ final class Inventory
                     'id' => (int) $item->getID(),
                     'label' => $label,
                     'name' => plugin_mobilescan_text($item->fields['name']),
-                    'number' => (string) $item->fields['otherserial'],
+                    'number' => (string) ($item->fields['otherserial'] ?? ''),
                     'serial' => (string) ($item->fields['serial'] ?? ''),
                     'barcode' => plugin_mobilescan_labels_get($type, (int) $item->getID())['inventoryBarcode'],
                     'code' => $code,
@@ -456,6 +456,47 @@ final class Inventory
         return false;
     }
 
+    // Count current, readable assets in the selected room. Presence is unique by type and ID.
+    public function roomProgress(array $run, int $offset = 0): array
+    {
+        global $DB;
+        $this->room((int)$run['room']);
+        $entities = Session::getActiveEntities();
+        $presentIds = [];
+        foreach ($DB->request(['FROM'=>'glpi_plugin_mobilescan_events','WHERE'=>[
+            'users_id'=>$this->account['glpi_user'], 'entities_id'=>$entities,
+            'run_uuid'=>$run['uuid'], 'kind'=>'presence',
+        ]]) as $event) {
+            $presentIds[$event['itemtype'] . ':' . (int)$event['items_id']] = true;
+        }
+        $total = $present = $remaining = 0;
+        $entries = [];
+        foreach ($this->catalogTypes() as $type=>$label) {
+            $table = $type::getTable();
+            if (!$DB->fieldExists($table,'locations_id')) { continue; }
+            $where = ['entities_id'=>$entities, 'locations_id'=>(int)$run['room']];
+            foreach (['is_deleted','is_template'] as $field) {
+                if ($DB->fieldExists($table,$field)) { $where[$field]=0; }
+            }
+            if (is_subclass_of($type, \Glpi\Asset\Asset::class)) {
+                $where['assets_assetdefinitions_id']=(int)$type::getDefinition()->getID();
+            }
+            foreach ($DB->request(['FROM'=>$table,'WHERE'=>$where,'ORDER'=>['id']]) as $row) {
+                $id=(int)$row['id'];
+                try { $item=plugin_mobilescan_load($type,$id,false,false); }
+                catch (\PluginMobilescanError $e) { if ($e->status===403) { continue; } throw $e; }
+                $total++;
+                if (isset($presentIds[$type . ':' . $id])) { $present++; continue; }
+                if ($remaining >= $offset && count($entries)<9) {
+                    $entries[]=['type'=>$type,'id'=>$id,'name'=>plugin_mobilescan_text($item->fields['name'] ?? '') ?: $label . ' #' . $id,
+                        'number'=>(string)($item->fields['otherserial'] ?? '')];
+                }
+                $remaining++;
+            }
+        }
+        return ['total'=>$total,'present'=>$present,'remaining'=>$remaining,'entries'=>$entries];
+    }
+
     public function report(array $run): array
     {
         global $DB;
@@ -464,8 +505,7 @@ final class Inventory
             'entities_id' => Session::getActiveEntities(),
             'run_uuid' => $run['uuid'],
         ];
-        return [
-            'present' => countElementsInTable('glpi_plugin_mobilescan_events', $scope + ['kind' => 'presence']),
+        return $this->roomProgress($run) + [
             'unknown' => countElementsInTable('glpi_plugin_mobilescan_events', $scope + ['kind' => 'unknown']),
         ];
     }

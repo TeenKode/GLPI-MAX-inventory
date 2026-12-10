@@ -71,6 +71,7 @@ final class Dialog
         if (($run['mode'] ?? '') === 'inventory' && isset($run['uuid'])) {
             return $this->screen($text, [
                 [['Отправить фото наклейки', '/scan-photo'], ['Ввести номер', '/scan-code']],
+                [['Непроверенное имущество', '/remaining 0', '📋']],
                 [['Ход инвентаризации', '/report ' . $run['uuid']]],
                 [['Завершить инвентаризацию', '/finish ' . $run['uuid']]],
             ]);
@@ -125,12 +126,12 @@ final class Dialog
             }
             $matches = [];
             foreach ($observed['labelled_numbers'] as $number) {
-                foreach ($inventory->find($number, null, 'number') as $asset) {
+                foreach ($inventory->find($number, null, 'number', false) as $asset) {
                     $matches[$asset['type'] . ':' . $asset['id']] = $asset;
                 }
             }
             foreach ($observed['barcodes'] as $code) {
-                foreach ($inventory->find($code, null, 'barcode') as $asset) {
+                foreach ($inventory->find($code, null, 'barcode', false) as $asset) {
                     $matches[$asset['type'] . ':' . $asset['id']] = $asset;
                 }
             }
@@ -262,13 +263,12 @@ final class Dialog
         }
         if ($text === '/scanner') {
             $run['mode'] = 'inventory';
-            return isset($run['uuid'])
-                ? $this->screen('Сканер · ' . $inventory->room($run['room']), [
-                    [['Отправить фото наклейки', '/scan-photo'], ['Найти по коду', '/scan-code']],
-                    [['Ход инвентаризации', '/report ' . $run['uuid']]],
-                    [['Завершить инвентаризацию', '/finish ' . $run['uuid']]],
-                ])
-                : $this->screen('Сканер. Сначала выберите кабинет для проверки.', [[['Выбрать кабинет', '/rooms']]]);
+            $run['catalog_return'] = '/scanner';
+            if (!isset($run['uuid'])) { return $this->screen('Выберите кабинет для инвентаризации.', [[['Выбрать кабинет', '/rooms']]]); }
+            $report = $inventory->report($run);
+            return $this->menu('📋 Инвентаризация · ' . $inventory->room($run['room'])
+                . "\nПроверено: {$report['present']} из {$report['total']}. Не проверено: {$report['remaining']}."
+                . "\nОтправьте фото наклейки или введите номер.", $run);
         }
         if ($text === '/scan-photo' || $text === '/scan-code') {
             $run['mode'] = 'inventory';
@@ -282,12 +282,13 @@ final class Dialog
         }
         if ($text === '/check') {
             if (isset($run['uuid'])) {
+                $run['mode'] = 'inventory';
                 $text = '/report ' . $run['uuid'];
             } else {
                 $last = $run['last_report'] ?? null;
                 $rows = [[['Начать инвентаризацию', '/rooms']]];
                 if (isset($run['last_run'])) {
-                    $rows[] = [['Найдено', '/report-list presence 0 last', '✅'], ['Неизвестные', '/report-list unknown 0 last', '❔']];
+                    $rows[] = [['Проверено', '/report-list presence 0 last', '✅'], ['Неопознанные наклейки', '/report-list unknown 0 last', '❔']];
                 }
                 return $this->screen($last ? "Инвентаризация\nПоследний итог: $last" : 'Инвентаризация', $rows, true);
             }
@@ -364,8 +365,8 @@ final class Dialog
         }
         if ($text === '/catalog-return') {
             $text = $run['catalog_return'] ?? '/catalog';
-            if ($text === '/catalog') {
-                return $this->handle(['text' => '/catalog'], $inventory, $run);
+            if (in_array($text, ['/catalog','/search-return','/scanner'], true)) {
+                return $this->handle(['text'=>$text,'mid'=>$message['mid']], $inventory, $run);
             }
         }
         if (preg_match('/\A\/location-assets (\d{1,4}) (\d{1,10})\z/', $text, $parts)) {
@@ -442,7 +443,7 @@ final class Dialog
             if ($inventory->canEdit($asset['type'], $asset['id'])) {
                 $rows[] = [['Изменить реквизиты / добавить фото', '/label ' . $asset['type'] . ' ' . $asset['id']]];
             }
-            if (($run['mode'] ?? '') === 'inventory' && isset($run['uuid']) && $asset['locations_id'] === $run['room']) {
+            if (($run['mode'] ?? '') === 'inventory' && isset($run['uuid']) && $asset['locations_id'] === $run['room'] && $asset['old'] !== '') {
                 $run['matches'] = [['type' => $asset['type'], 'id' => $asset['id'], 'name' => $asset['name'], 'number' => $asset['old']]];
                 $run['choice'] = substr(hash('sha256', $message['mid']), 0, 8);
                 $run['match_policy'] = 2;
@@ -504,13 +505,25 @@ final class Dialog
                 'room' => $room,
                 'mode' => 'inventory',
             ] + array_intersect_key($run, ['last_report' => true, 'last_run' => true]);
-            return $this->screen("Начата проверка: $name.", [
-                [['Отправить фото наклейки', '/scan-photo'], ['Найти по коду', '/scan-code']],
-                [['Завершить инвентаризацию', '/finish ' . $run['uuid']]],
-            ]);
+            return $this->handle(['text'=>'/scanner','mid'=>$message['mid']], $inventory, $run);
         }
         if (!isset($run['uuid'])) {
             return $this->menu('Выберите нужное действие в главном меню.', $run);
+        }
+        if (preg_match('/\A\/remaining (\d{1,6})\z/', $text, $parts)) {
+            $run['mode'] = 'inventory';
+            $page = (int)$parts[1];
+            $progress = $inventory->roomProgress($run, $page * 8);
+            $rows = [];
+            foreach (array_slice($progress['entries'], 0, 8) as $asset) {
+                $rows[] = [[mb_substr($asset['name'],0,45) . ' · ' . ($asset['number'] ?: 'без инв. №'),
+                    '/catalog-asset ' . $asset['type'] . ' ' . $asset['id'], self::assetIcon($asset['type'])]];
+            }
+            $run['catalog_return'] = $text;
+            $nav = [['Назад', $page ? '/remaining ' . ($page-1) : '/scanner']];
+            if (count($progress['entries']) > 8) { $nav[] = ['Далее', '/remaining ' . ($page+1)]; }
+            $rows[] = $nav;
+            return $this->screen('📋 Не проверено: ' . $progress['remaining'], $rows);
         }
         if (preg_match('/\A\/(finish|finish-confirm|report)(?: ([a-f0-9-]{36}))?\z/', $text, $parts)) {
             if (isset($parts[2]) && $parts[2] !== $run['uuid']) {
@@ -519,22 +532,23 @@ final class Dialog
             $report = $inventory->report($run);
             $room = $inventory->room($run['room']);
             if ($parts[1] === 'finish') {
-                return $this->screen("Завершить инвентаризацию: $room?\nПроверено: {$report['present']}. Неопознанных наклеек: {$report['unknown']}.", [
+                return $this->screen("Завершить инвентаризацию: $room?\nПроверено: {$report['present']} из {$report['total']}. Не проверено: {$report['remaining']}. Неопознанных наклеек: {$report['unknown']}.", [
                     [['Подтвердить завершение', '/finish-confirm ' . $run['uuid'], '🏁']],
                     [['Продолжить инвентаризацию', '/scanner', '↩️']],
                 ]);
             }
             $finished = $parts[1] === 'finish-confirm';
             if ($finished) {
-                $run = ['last_report' => "$room. Найдено: {$report['present']}. Неизвестные: {$report['unknown']}.",
+                $run = ['mode'=>'reports', 'last_report' => "$room. Проверено: {$report['present']} из {$report['total']}. Не проверено: {$report['remaining']}. Неопознанные наклейки: {$report['unknown']}.",
                     'last_run' => ['uuid' => $run['uuid'], 'room' => $run['room']]];
             }
             $title = $finished ? 'Инвентаризация завершена' : 'Текущая инвентаризация';
             $scope = $finished ? 'last' : 'active';
-            $rows = [[['Найдено', "/report-list presence 0 $scope", '✅'], ['Неизвестные', "/report-list unknown 0 $scope", '❔']]];
+            $rows = [[['Проверено', "/report-list presence 0 $scope", '✅'], ['Неопознанные наклейки', "/report-list unknown 0 $scope", '❔']]];
+            if (!$finished) { $rows[] = [['Непроверенное имущество', '/remaining 0', '📋']]; }
             $rows[] = $finished ? [['Начать инвентаризацию', '/inventory']] : [['Продолжить инвентаризацию', '/scanner']];
             if (!$finished) { $rows[] = [['Завершить инвентаризацию', '/finish ' . $run['uuid']]]; }
-            return $this->screen("$title: $room. Отмечено активов: {$report['present']}. Неизвестных наклеек: {$report['unknown']}.", $rows);
+            return $this->screen("$title: $room.\nПроверено: {$report['present']} из {$report['total']}. Не проверено: {$report['remaining']}. Неопознанных наклеек: {$report['unknown']}.", $rows);
         }
         if (preg_match('/\A\/unknown ([a-f0-9]{8})\z/', $text, $parts)) {
             if (($run['mode'] ?? '') !== 'inventory') { return $this->home('Сначала продолжите инвентаризацию.', $run); }
@@ -554,7 +568,9 @@ final class Dialog
             }
             $inventory->mark($run, $asset);
             unset($run['matches'], $run['choice']);
-            return $this->menu('Отмечено в GLPI: ' . $asset['name'] . '. Пришлите следующую наклейку.', $run);
+            $report = $inventory->report($run);
+            return $this->menu('✅ Наличие подтверждено: ' . $asset['name']
+                . ".\nПроверено: {$report['present']} из {$report['total']}. Не проверено: {$report['remaining']}.\nПришлите следующую наклейку.", $run);
         }
         if (str_starts_with($text, '/')) {
             return $this->menu('Пришлите фото наклейки или инвентарный номер.', $run);
@@ -617,6 +633,7 @@ final class Dialog
         if (count($matches) > 10) {
             return $this->menu('Слишком много совпадений. Введите точный инвентарный номер.', $run);
         }
+        $run['catalog_return'] = '/scanner';
         $run['matches'] = array_values($matches);
         $run['choice'] = substr(hash('sha256', $message['mid']), 0, 8);
         $run['match_policy'] = 2;

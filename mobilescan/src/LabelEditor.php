@@ -38,13 +38,14 @@ final class LabelEditor
             }
             if ($action === 'all') {
                 $draft['input'] = ['mode'=>'all'];
-                unset($draft['bulk_ocr'], $draft['choices'], $draft['photo'], $draft['ocr_photo']);
+                unset($draft['bulk_ocr'], $draft['bulk_photo'], $draft['choices'], $draft['photo'], $draft['ocr_photo']);
                 $draft['revision'] = $this->revision($event);
                 return Dialog::reply('📷 Отправьте одну фотографию наклейки. Распознанные значения нужно будет проверить.', [[['Назад','/label-view ' . $draft['revision']]]]);
             }
             if ($action === 'use-ocr' && isset(self::FIELDS[$argument], $draft['bulk_ocr'][$argument])) {
                 $draft['input'] = ['mode'=>'read','field'=>$argument];
                 $draft['choices'] = $draft['bulk_ocr'][$argument];
+                $draft['ocr_photo'] = $draft['bulk_photo'] ?? null;
                 $draft['revision'] = $this->revision($event);
                 $rows = [];
                 foreach ($draft['choices'] as $i=>$value) {
@@ -108,8 +109,6 @@ final class LabelEditor
                     if (is_string($value)) {
                         if ($argument !== 'clear' && isset($draft['ocr_photo'])) {
                             $draft['label_photo'] = $draft['ocr_photo'];
-                        } elseif ($argument !== 'clear' && isset($draft['bulk_photo']) && isset($draft['bulk_ocr'][$field])) {
-                            $draft['label_photo'] = $draft['bulk_photo'];
                         }
                         return $this->setValue($draft, $field, $value, $event);
                     }
@@ -221,7 +220,7 @@ final class LabelEditor
 
     private function view(array $draft, string $notice = ''): array
     {
-        $text = ['🏷️ ' . $draft['name'] . ' · ID ' . $draft['id']];
+        $text = ['✏️ Реквизиты · ' . $draft['name'] . ' · ID ' . $draft['id']];
         if ($notice !== '') {
             $text[] = $notice;
         }
