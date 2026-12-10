@@ -58,8 +58,8 @@ try {
     if (!Plugin::isPluginActive('mobilescan')) {
         throw new RuntimeException('Activate GLPI Inventory in GLPI');
     }
-    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.9.4', '<')) {
-        throw new RuntimeException('GLPI Inventory 0.9.4 requires active Fields');
+    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.9.5', '<')) {
+        throw new RuntimeException('GLPI Inventory 0.9.5 requires active Fields');
     }
     require_once Plugin::getPhpDir('mobilescan') . '/inc/service.php';
     foreach (['Max', 'Inventory', 'Labels', 'LabelEditor', 'Dialog', 'Settings'] as $class) {
@@ -122,7 +122,7 @@ try {
         throw new RuntimeException('State directory belongs to a different MAX bot');
     }
     $state['bot'] = $me;
-    fwrite(STDOUT, "GLPI Inventory 0.9.4 MAX ready\n");
+    fwrite(STDOUT, "GLPI Inventory 0.9.5 MAX ready\n");
     if (in_array('--check', $argv, true)) {
         exit(0);
     }
@@ -279,11 +279,13 @@ while (true) {
             try {
                 if(isset($state['cancelled_photos'][$mid])){throw new PhotoCancelled();}
                 $inventory=new Inventory($account,$settings['asset_types']??null);
-                if(!empty($run['division_id'])){
-                    try{$run['division_name']=$inventory->selectDivision((int)$run['division_id']);}
+                if(isset($run['division_entity'])||!empty($run['division_id'])){
+                    try{$run['division_name']=isset($run['division_entity'])
+                        ?$inventory->selectEntityDivision((int)$run['division_entity'])
+                        :$inventory->selectDivision((int)$run['division_id']);}
                     catch(DomainException $e){
                         // Do not silently widen a removed/inaccessible location scope.
-                        if(!preg_match('/\\A\\/division-(?:page|select) /',$body['text']??'')&&($body['text']??'')!=='/start'){
+                        if(!preg_match('/\\A\\/division-(?:page|select|entity|search|clear)(?: |$)/',$body['text']??'')&&($body['text']??'')!=='/start'&&(empty($run['division_prompt'])||str_starts_with(trim($body['text']??''),'/')||trim($body['text']??'')==='')){
                             throw new DomainException('Рабочее подразделение недоступно. Выберите его заново.');
                         }
                     }
