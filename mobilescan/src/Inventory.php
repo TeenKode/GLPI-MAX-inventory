@@ -522,28 +522,41 @@ final class Inventory
         ];
     }
 
-    public function reportEntries(array $run, string $kind, int $offset): array
+    public function reportEntries(array $run, string $kind, int $offset, string $query = ''): array
     {
         global $DB;
+        $where=['kind'=>$kind,'users_id'=>$this->account['glpi_user'],
+            'entities_id'=>Session::getActiveEntities(),'run_uuid'=>$run['uuid']];
+        if ($query!=='') {
+            $pattern=self::searchPattern($query);
+            $where['OR']=['name'=>['LIKE',$pattern],'code'=>['LIKE',$pattern]];
+            if (preg_match('/\A[1-9]\d{0,9}\z/',$query)) { $where['OR']['items_id']=(int)$query; }
+        }
         return iterator_to_array($DB->request([
             'FROM' => 'glpi_plugin_mobilescan_events',
-            'WHERE' => ['kind' => $kind, 'users_id' => $this->account['glpi_user'],
-                'entities_id' => Session::getActiveEntities(), 'run_uuid' => $run['uuid']],
+            'WHERE' => $where,
             'ORDER' => ['id DESC'], 'LIMIT' => 9, 'START' => $offset,
         ]), false);
     }
 
-    public function assetHistory(string $type, int $id): array
+    public function assetHistory(string $type, int $id, int $offset = 0, string $query = ''): array
     {
         global $DB;
         if (!isset($this->catalogTypes()[$type])) {
             throw new \DomainException('Этот тип активов недоступен.');
         }
         plugin_mobilescan_load($type, $id, false, false);
+        $where=['itemtype'=>$type,'items_id'=>$id,'entities_id'=>Session::getActiveEntities()];
+        if ($query!=='') {
+            $pattern=self::searchPattern($query);
+            foreach (['date_creation','name','code','old_value','inventory_name','old_inventory_name','inventory_barcode','old_inventory_barcode'] as $field) {
+                $where['OR'][$field]=['LIKE',$pattern];
+            }
+        }
         return iterator_to_array($DB->request([
             'FROM' => 'glpi_plugin_mobilescan_events',
-            'WHERE' => ['itemtype' => $type, 'items_id' => $id, 'entities_id' => Session::getActiveEntities()],
-            'ORDER' => ['id DESC'], 'LIMIT' => 8,
+            'WHERE' => $where,
+            'ORDER' => ['id DESC'], 'LIMIT' => 9,'START'=>$offset,
         ]), false);
     }
 }
