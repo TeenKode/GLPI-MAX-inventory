@@ -63,7 +63,9 @@ try {
             }
         }
         ob_start();imagejpeg($im,null,90);$bytes=ob_get_clean();
-        $result=Labels::inspect($bytes,$dir);
+        $start=microtime(true);
+        $result=Labels::inspect($bytes,$dir,true);
+        printf("Fast mode %s: %.2fs\n",$condition,microtime(true)-$start);
         check(in_array('00123456',$result['labelled_numbers'],true),'lighting '.$condition.': '.json_encode($result,JSON_UNESCAPED_UNICODE));
         check(in_array('Ноутбук для персонала',$result['names'],true),'lighting name '.$condition.': '.json_encode($result,JSON_UNESCAPED_UNICODE));
         check(count(glob($dir.'/*'))===0,'lighting OCR left temporary photos');

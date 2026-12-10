@@ -137,7 +137,9 @@ final class Dialog
 
     private function home(string $text, array $run): array
     {
+        $text.="\n🏫 Подразделение: ".($run['division_name']??'Все подразделения');
         $rows = [
+            [['Подразделение', '/division-page 0', '🏫']],
             [['Поиск имущества', '/search', '🔎']],
             [['Заполнение реквизитов', '/edit-data', '✏️']],
             [[isset($run['uuid']) ? 'Продолжить инвентаризацию' : 'Инвентаризация', '/inventory', '📋']],
@@ -307,6 +309,31 @@ final class Dialog
     public function handle(array $message, Inventory $inventory, array &$run): array
     {
         $text = trim($message['text'] ?? '');
+        // Scope selection is available in the home menu and survives mode changes.
+        if(preg_match('/\A\/division-page (\d{1,6})\z/',$text,$m)){
+            $page=(int)$m[1];$choices=$inventory->divisions($page*8,9);
+            $rows=[[['Все подразделения','/division-select 0','🏫']]];
+            foreach(array_slice($choices,0,8,true) as $id=>$name){
+                $rows[]=[[$name,'/division-select '.$id,'📍']];
+            }
+            $nav=[];
+            if($page>0){$nav[]=['Предыдущая страница','/division-page '.($page-1)];}
+            if(count($choices)>8){$nav[]=['Следующая страница','/division-page '.($page+1)];}
+            if($nav){$rows[]=$nav;}
+            $rows[]=[['Назад','/start']];
+            return $this->screen('Выберите подразделение или родительское местоположение. Поиск охватит его и все вложенные кабинеты.',$rows);
+        }
+        if(preg_match('/\A\/division-select (\d{1,10})\z/',$text,$m)){
+            if(isset($run['uuid'])){return $this->menu('Сначала завершите текущую инвентаризацию.',$run);}
+            if(isset($run['editor'])&&($run['editor']['values']!==$run['editor']['original']||isset($run['editor']['ocr_prompt']))){
+                return self::reply('Сначала завершите работу с текущими реквизитами.',[[['К реквизитам','/label-view '.$run['editor']['revision']]]]);
+            }
+            $id=(int)$m[1];$name=$inventory->selectDivision($id);
+            $run=array_intersect_key($run,['last_report'=>true,'last_run'=>true,'division_reports'=>true]);
+            $run['mode']='home';$run['division_id']=$id;
+            if($name!==''){$run['division_name']=$name;}
+            return $this->home('Рабочее подразделение выбрано.',$run);
+        }
         // Mode switches do not end a running inventory or implicitly save a draft.
         if (in_array($text, ['/start','/help','/search','/edit-data','/inventory','/reports','/search-return'], true)) {
             if (isset($run['editor']) && $run['editor']['values'] !== $run['editor']['original']) {
@@ -650,9 +677,10 @@ final class Dialog
             if (isset($run['uuid'])) {
                 $text = '/report ' . $run['uuid'];
             } else {
-                $last = $run['last_report'] ?? null;
+                $allowed=isset($run['last_run'])&&$inventory->inDivision((int)$run['last_run']['room']);
+                $last = $allowed?($run['last_report']??null):null;
                 $rows = [[['Начать инвентаризацию', '/rooms']]];
-                if (isset($run['last_run'])) {
+                if ($allowed) {
                     $rows[] = [['Проверено', '/report-list presence 0 last', '✅'], ['Неопознанные наклейки', '/report-list unknown 0 last', '❔']];
                 }
                 return $this->screen($last ? "Инвентаризация\nПоследний итог: $last" : 'Инвентаризация', $rows, true);
@@ -665,7 +693,7 @@ final class Dialog
         if (preg_match('/\A\/report-list (presence|unknown) (\d{1,6}) (active|last)\z/', $text, $parts)) {
             [, $kind, $page, $scope] = $parts;
             $selected = $scope === 'last' ? ($run['last_run'] ?? []) : $run;
-            if (empty($selected['uuid'])) {
+            if (empty($selected['uuid'])||!$inventory->inDivision((int)($selected['room']??0))) {
                 return $this->menu('Нет проверки для просмотра.', $run);
             }
             $reportKey=$selected['uuid'].':'.$kind;
@@ -895,7 +923,7 @@ final class Dialog
                 'uuid' => vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(substr($hash, 0, 32), 4)),
                 'room' => $room,
                 'mode' => 'inventory',
-            ] + array_intersect_key($run, ['last_report' => true, 'last_run' => true]);
+            ] + array_intersect_key($run, ['last_report' => true, 'last_run' => true,'division_id'=>true,'division_name'=>true]);
             return $this->handle(['text'=>'/scanner','mid'=>$message['mid']], $inventory, $run);
         }
         if (!isset($run['uuid'])) {
@@ -938,7 +966,7 @@ final class Dialog
             $finished = $parts[1] === 'finish-confirm';
             if ($finished) {
                 $run = ['mode'=>'reports', 'last_report' => "$room. Проверено: {$report['present']} из {$report['total']}. Не проверено: {$report['remaining']}. Неопознанные наклейки: {$report['unknown']}.",
-                    'last_run' => ['uuid' => $run['uuid'], 'room' => $run['room']]];
+                    'last_run' => ['uuid' => $run['uuid'], 'room' => $run['room']]] + array_intersect_key($run,['division_id'=>true,'division_name'=>true]);
             }
             $title = $finished ? 'Инвентаризация завершена' : 'Текущая инвентаризация';
             $scope = $finished ? 'last' : 'active';

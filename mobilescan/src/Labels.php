@@ -15,7 +15,7 @@ final class Labels
         return self::values(array_merge($result['barcodes'], $result['numbers']));
     }
 
-    public static function inspect(string $bytes, string $directory): array
+    public static function inspect(string $bytes, string $directory, bool $fast=false): array
     {
         $free = disk_free_space($directory);
         if ($free === false || $free < 16 * 1024 * 1024) {
@@ -53,16 +53,21 @@ final class Labels
             // low-confidence match is allowed to consume the rotation budget first.
             foreach ([0,90,180,270] as $angle) {
                 $passes[]=self::pass($image,$path,$angle,11,5);
+                if($fast && self::complete($passes,$codes)){break;}
             }
             // Locate the parallel bars geometrically; ZBar remains the only
             // source of decoded barcode values. The geometry also works when
             // the bars are visible but their checksum cannot be decoded.
-            $focused=self::focusedPasses($image,$path);
-            $passes=array_merge($passes,$focused);
+            if(!$fast||!self::complete($passes,$codes)){
+                $focused=self::focusedPasses($image,$path,$fast?$codes:[]);
+                $passes=array_merge($passes,$focused);
+            }
             $best=self::best($passes);
             // Sparse text is appropriate for a whole label in a photograph.
             // A block pass on the best orientation often recovers a missing name.
-            $passes[]=self::pass($image,$path,$best['angle']??0,6,5,true,2);
+            if(!$fast||!self::complete($passes,$codes)){
+                $passes[]=self::pass($image,$path,$best['angle']??0,6,5,true,2);
+            }
             $best=self::best($passes);
             if (!$best || !$best['strong'] || !$best['names']) {
                 $passes[]=self::pass($image,$path,$best['angle']??0,11,5,true,1);
@@ -114,6 +119,18 @@ final class Labels
         } finally {
             if (is_file($path)) { unlink($path); }
         }
+    }
+
+    // Early exit only in manual full-label editing, with all three fields
+    // available and one unambiguous high-confidence inventory anchor.
+    // Automatic inventory verification always keeps exhaustive passes.
+    private static function complete(array $passes,array $codes): bool
+    {
+        if(count($codes)!==1){return false;}
+        $anchors=[];
+        foreach($passes as $p){if($p!==null){$anchors=array_merge($anchors,$p['strong']);}}
+        $best=self::best($passes);
+        return count(array_unique($anchors))===1 && $best!==null && count($best['strong'])===1 && !empty($best['names']);
     }
 
     private static function pass(\GdImage $image,string $path,int $angle,int $psm,int $seconds,bool $contrast=false,int $threshold=0): ?array
@@ -213,7 +230,7 @@ final class Labels
         return array_slice($regions,0,2);
     }
 
-    private static function focusedPasses(\GdImage $image,string $path): array
+    private static function focusedPasses(\GdImage $image,string $path,array $codes=[]): array
     {
         $passes=[];$regions=[];
         // Only two orthogonal axes are needed to locate bars; OCR checks the
@@ -260,6 +277,7 @@ final class Labels
                     }
                 }
                 unset($crop);
+                if(self::complete($passes,$codes)){return $passes;}
             }
             unset($frame);
         }
