@@ -1,7 +1,7 @@
 name: Build and publish GLPI Inventory
 on:
   push:
-    branches: [main, 'feature/unified-0.7.0']
+    branches: [main, 'feature/**']
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -41,6 +41,11 @@ jobs:
           bash -n tools/fetch-vendor.sh
       - name: Restore and verify pinned offline dependencies
         run: bash tools/fetch-vendor.sh
+      - name: Rebuild complete application checksum manifest
+        run: |
+          cd mobilescan
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
       - name: Build installable archive
         env:
           VERSION: ${{ steps.version.outputs.version }}

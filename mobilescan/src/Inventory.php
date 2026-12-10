@@ -144,6 +144,27 @@ final class Inventory
             if (preg_match('/\A[1-9]\d{0,9}\z/', $query)) {
                 $where['OR']['id'] = (int) $query;
             }
+            $c = plugin_mobilescan_fields_config();
+            $fieldsTable = plugin_mobilescan_fields_table($type, $c);
+            if ($fieldsTable && plugin_mobilescan_fields_right($c) >= READ) {
+                $ids = [];
+                foreach ($DB->request(['FROM'=>$fieldsTable, 'WHERE'=>[
+                    'itemtype'=>$type, 'plugin_fields_containers_id'=>(int)$c['id'],
+                    'entities_id'=>Session::getActiveEntities(),
+                    'OR'=>['invnamefield'=>['LIKE', self::searchPattern($query)], 'invbarcodefield'=>$query],
+                ]]) as $fieldRow) {
+                    $id = (int)$fieldRow['items_id'];
+                    if ($id <= $after) { continue; }
+                    try { $item = plugin_mobilescan_load($type,$id,false,false); }
+                    catch (\PluginMobilescanError $e) { if ($e->status===403) { continue; } throw $e; }
+                    if (!plugin_mobilescan_fields_applies($item,$c) || !(new \PluginFieldsContainerDisplayCondition())->computeDisplayContainer($item,(int)$c['id'])) { continue; }
+                    $ids[] = $id;
+                }
+                if ($ids) {
+                    // Numeric ID search and matching Fields rows are alternative predicates.
+                    $where['OR'][] = ['id'=>$ids];
+                }
+            }
         }
         $assets = [];
         $item = new $type();

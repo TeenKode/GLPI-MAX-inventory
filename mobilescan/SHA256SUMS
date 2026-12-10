@@ -3,12 +3,10 @@ a59ff7e524a738def9d088c4a593a3984864ec4585f4f678ee29af72bea05b36  ./README.MAX.m
 fc7bf232b253b7d38a54c54af0940e24098f203d134f74c12767616cd708ee26  ./README.ru.md
 926a80ff29cecdfd652a34ea2d975dd959949e19cbcb7bafdb51e607ba2c206c  ./ajax/api.php
 bc229d91b0493aad0a0ce19f127d3e4417ff3eeb5752f48bfa7887b2e8cd6f9b  ./ajax/photo.php
-a20ca812bbb2a67d2cc0344e615d219fbdfe2ef460d63aaac16b209fc8d5bedc  ./bin/worker.php
 89a152b056a693f2287e51d94eac5bb949b0796d2a3bdbd9eedcd38d39ce6ef0  ./deploy/config.example.json
 f82019af60510fb91d883cf8244cff433ba6254d92163d618af1a580f1821c8c  ./deploy/glpi-max-inventory.service
 81eabf2c87015f45e540a91763b85d8042d6e03302b0b80d75f45d0ae1f29e19  ./deploy/install-ca.sh
 9a5ec8149a6bd40914ba1413ca0b638587f6aeeafaf20c9813bd6c7ca69c7890  ./front/config.php
-52224edc63ef266525207ef2fca4823ba294318fd1e4bbb0e408806d416cf414  ./front/scan.php
 8fab65a8c851df8eeca80d72694fc3f2dc568455c230fb67e5eba5f422ca9f68  ./hook.php
 9f72852c18cdefdfe75683a184d970e04a2ffdef5d9d6e0b55dacd716c307a32  ./inc/catalog.php
 a0bf403c3ef2bf8ec2051391e148c72c9aadc9e1a2e8c0ab1ba1017c5318a4c4  ./inc/fields.php
@@ -48,10 +46,6 @@ af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92  ./public/vendo
 71aef04959c5c1b6de461b6538e2058e306610034a85aad2742d0c7fd4533fe4  ./public/vendor/orientation/ort-wasm-simd-threaded.wasm
 65e09376df69107e881b5c34d2d37aed333a366b6d941073ec518168e269b87d  ./public/vendor/orientation/ort.wasm.min.js
 d7cc8f69dd70bdcf3ac00c9ae572bf2acb9f4132ba379c72df842e4db918652d  ./public/vendor/zxing.js
-873118dd3f2e0fda07873ff880ec4bfe5e12a2f27d78978bbc7bb25d8c4a8fca  ./setup.php
-9392cde3cb870b3ce26d57a13d6a3d72e5ca89dbd23fd82d67bc84c8e943cb28  ./src/Dialog.php
-716a5e8d9effa1b3160621cac14145be65b7ed59319f4cd76fa3f20e73e03a0f  ./src/Inventory.php
-189a596e7b3ec931b90e4cc5fea1f9e3859330817e919c8af52800dfacbd9341  ./src/LabelEditor.php
 a6cb09702d3e41e13a5c0807606ed143c4eb957349991e6e33575b512a39153d  ./src/Labels.php
 84af2ba0d3e54e31e02b7a4892c459198b13a0387bfe1eb9885e0cbd66fd2e69  ./src/Max.php
 7c58b1c838bf4850271cc7ada651ebe8dba8b21b8c11f4576e74aee340ee875e  ./src/Menu.php

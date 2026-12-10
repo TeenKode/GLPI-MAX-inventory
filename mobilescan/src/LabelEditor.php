@@ -7,7 +7,7 @@ final class LabelEditor
     private const FIELDS = [
         'number' => 'Инвентарный номер',
         'inventoryBarcode' => 'Инвентарный штрихкод',
-        'inventoryName' => 'Имя на наклейке',
+        'inventoryName' => 'Имя в инвентаризации',
     ];
 
     public function __construct(private Max $max, private string $directory)
@@ -19,6 +19,9 @@ final class LabelEditor
         $text = trim($message['text'] ?? '');
         $event = $message['mid'];
         if (preg_match('/\A\/label (\S+) ([1-9]\d{0,9})\z/', $text, $matches)) {
+            if (isset($run['editor']) && $run['editor']['values'] !== $run['editor']['original']) {
+                return $this->view($run['editor'], 'Сначала сохраните или отмените текущие изменения.');
+            }
             $run['editor'] = $inventory->labelDraft($matches[1], (int) $matches[2]);
             $run['editor']['revision'] = $this->revision($event);
             return $this->view($run['editor']);
@@ -27,15 +30,33 @@ final class LabelEditor
             return str_starts_with($text, '/label-') ? Dialog::reply('⌛ Черновик закрыт. Откройте карточку актива заново.', [[['Назад', '/catalog']]]) : null;
         }
         $draft = &$run['editor'];
-        if (preg_match('/\A\/label-(view|cancel|save|field|read|choose|photo|attach) ([a-f0-9]{12})(?: (\w+))?\z/', $text, $parts)) {
+        if (preg_match('/\A\/label-(view|cancel|save|field|read|choose|photo|attach|all|use-ocr) ([a-f0-9]{12})(?: (\w+))?\z/', $text, $parts)) {
             [, $action, $revision] = $parts;
             $argument = $parts[3] ?? '';
             if ($revision !== $draft['revision']) {
                 return $this->view($draft, '⌛ Эта кнопка устарела. Проверьте текущий черновик.');
             }
+            if ($action === 'all') {
+                $draft['input'] = ['mode'=>'all'];
+                unset($draft['bulk_ocr'], $draft['choices'], $draft['photo'], $draft['ocr_photo']);
+                $draft['revision'] = $this->revision($event);
+                return Dialog::reply('📷 Отправьте одну фотографию наклейки. Распознанные значения нужно будет проверить.', [[['Назад','/label-view ' . $draft['revision']]]]);
+            }
+            if ($action === 'use-ocr' && isset(self::FIELDS[$argument], $draft['bulk_ocr'][$argument])) {
+                $draft['input'] = ['mode'=>'read','field'=>$argument];
+                $draft['choices'] = $draft['bulk_ocr'][$argument];
+                $draft['revision'] = $this->revision($event);
+                $rows = [];
+                foreach ($draft['choices'] as $i=>$value) {
+                    $rows[] = [[$value,'/label-choose ' . $draft['revision'] . ' ' . $i]];
+                }
+                $rows[] = [['Ввести вручную','/label-field ' . $draft['revision'] . ' ' . $argument]];
+                $rows[] = [['Назад','/label-view ' . $draft['revision']]];
+                return Dialog::reply('Выберите верное значение: ' . self::FIELDS[$argument], $rows);
+            }
             if ($action === 'cancel') {
                 unset($run['editor']);
-                return Dialog::reply('Изменения отменены.', [[['Назад', '/catalog-return']]]);
+                return Dialog::reply('Изменения отменены.', [[['К результатам поиска', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
             }
             if ($action === 'view') {
                 unset($draft['input'], $draft['choices'], $draft['photo'], $draft['ocr_photo']);
@@ -61,10 +82,10 @@ final class LabelEditor
                         return $this->view($draft, '✅ Данные сохранены. Фото пока не прикреплено.' . $reason);
                     }
                     unset($run['editor']);
-                    return Dialog::reply('✅ Данные наклейки сохранены, фото прикреплено к активу в GLPI.', [[['Назад', '/catalog-return']]]);
+                    return Dialog::reply('✅ Данные наклейки сохранены, фото прикреплено к активу в GLPI.', [[['К результатам поиска', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
                 }
                 unset($run['editor']);
-                return Dialog::reply('✅ Данные наклейки сохранены в GLPI.', [[['Назад', '/catalog-return']]]);
+                return Dialog::reply('✅ Данные наклейки сохранены в GLPI.', [[['К результатам поиска', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
             }
             if (in_array($action, ['field', 'read'], true) && isset(self::FIELDS[$argument])
                 && ($argument !== 'number' || $draft['has_number'])
@@ -87,6 +108,8 @@ final class LabelEditor
                     if (is_string($value)) {
                         if ($argument !== 'clear' && isset($draft['ocr_photo'])) {
                             $draft['label_photo'] = $draft['ocr_photo'];
+                        } elseif ($argument !== 'clear' && isset($draft['bulk_photo']) && isset($draft['bulk_ocr'][$field])) {
+                            $draft['label_photo'] = $draft['bulk_photo'];
                         }
                         return $this->setValue($draft, $field, $value, $event);
                     }
@@ -115,6 +138,8 @@ final class LabelEditor
         }
         if (str_starts_with($text, '/')) {
             unset($draft['input'], $draft['photo'], $draft['choices'], $draft['ocr_photo']);
+            if ($draft['values'] !== $draft['original']) { return $this->view($draft, 'Сначала сохраните или отмените текущие изменения.'); }
+            unset($run['editor']);
             return null;
         }
         $input = $draft['input'] ?? [];
@@ -139,6 +164,22 @@ final class LabelEditor
                     [['Прикрепить фото', '/label-attach ' . $draft['revision']]],
                     [['Назад', '/label-view ' . $draft['revision']]],
                 ]);
+            }
+            if ($mode === 'all') {
+                try { $result = Labels::inspect($this->max->photo($url), $this->directory); }
+                catch (\DomainException | \RuntimeException $e) { return $this->view($draft,'Фото не удалось распознать. Попробуйте ещё раз.'); }
+                $names = array_values(array_filter(explode("\n", $result['text']), static fn(string $line): bool =>
+                    preg_match('/\pL/u',$line) && !preg_match('/\A(?:инв\b|инвентарн|inventory)/iu',$line)));
+                $draft['bulk_ocr'] = [
+                    'number'=>array_slice($result['labelled_numbers'] ?: $result['numbers'],0,6),
+                    'inventoryBarcode'=>array_slice($result['barcodes'],0,6),
+                    'inventoryName'=>array_slice($names,0,6),
+                ];
+                if (!$draft['has_number']) { unset($draft['bulk_ocr']['number']); }
+                // Only a user-selected candidate enters the draft; nothing is saved automatically.
+                $draft['bulk_photo'] = ['url'=>$url,'kind'=>'label','time'=>time()];
+                unset($draft['input']);
+                return $this->view($draft,'Распознавание выполнено. Выберите значения из фото для нужных полей; пересылать снимок не требуется.');
             }
             if ($mode === 'read') {
                 try {
@@ -193,16 +234,19 @@ final class LabelEditor
             $value = $draft['values'][$field];
             $before = $draft['original'][$field];
             $text[] = "$label: " . ($before === '' ? '—' : $before) . ($before !== $value ? ' → ' . ($value === '' ? '—' : $value) : '');
-            $rows[] = [[$label, "/label-field $revision $field"], ['С фото', "/label-read $revision $field"]];
+            $row = [[$label, "/label-field $revision $field", '✏️']];
+            if (!empty($draft['bulk_ocr'][$field])) { $row[] = ['Из фото (' . count($draft['bulk_ocr'][$field]) . ')', "/label-use-ocr $revision $field", '📷']; }
+            $rows[] = $row;
         }
-        $rows[] = [['Сфотографировать технику', "/label-photo $revision equipment"], ['Фото наклейки', "/label-photo $revision label"]];
+        $rows[] = [['Распознать всю наклейку', "/label-all $revision", '📷']];
+        $rows[] = [['Прикрепить фото имущества', "/label-photo $revision equipment"], ['Прикрепить фото наклейки', "/label-photo $revision label"]];
         if ($draft['values'] !== $draft['original']) {
             $rows[] = [[isset($draft['label_photo']) ? 'Сохранить данные и фото' : 'Подтвердить и сохранить', "/label-save $revision"]];
         }
         if (isset($draft['photo']) && time() - $draft['photo']['time'] <= 600) {
             $rows[] = [['Прикрепить фото повторно', "/label-attach $revision"]];
         }
-        $rows[] = [['Отмена', "/label-cancel $revision"]];
+        $rows[] = [[($draft['values'] === $draft['original'] ? 'Назад' : 'Отмена'), "/label-cancel $revision"]];
         return Dialog::reply(implode("\n", $text), $rows);
     }
 
