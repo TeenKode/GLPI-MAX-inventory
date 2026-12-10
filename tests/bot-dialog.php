@@ -49,6 +49,14 @@ final class Inventory {
         $this->calls[]=['find',$room,$by,$requireNumber];
         return [['type'=>TestAsset::class,'id'=>7,'name'=>'PC-7','number'=>'12345']];
     }
+    public function assetHistory(string $type,int $id,int $offset=0,string $query=''): array {
+        $this->calls[]=['history',$offset,$query];
+        return array_fill(0,$offset===0?9:1,['kind'=>'save','date_creation'=>'2026-12-10']);
+    }
+    public function reportEntries(array $run,string $kind,int $offset,string $query=''): array {
+        $this->calls[]=['report',$offset,$query];
+        return array_fill(0,$offset===0?9:1,['name'=>'PC-7','items_id'=>7,'code'=>'12345']);
+    }
     public function report(array $run): array { return ['present'=>2,'total'=>5,'remaining'=>3,'unknown'=>0]; }
     public function roomProgress(array $run,int $offset=0,string $query=''): array {
         return $this->report($run)+['entries'=>[['type'=>TestAsset::class,'id'=>7,'name'=>'PC-7','number'=>'12345']]];
@@ -151,4 +159,24 @@ $send('/filter type');
 $assets=$send('12345');
 check(end($inv->calls)[2]==='12345','type search filter lost');
 check(in_array('/types 0',payloads($assets),true),'type list missing back');
+$send('/search');
+$results=$send('PC-7');
+$next=$send('/catalog-page 0 7');
+$types=$send('/types 0');
+check(in_array('/catalog-page 0 7',payloads($types),true),'types must return to originating results page');
+$send('/catalog-page 0 7');
+$card=$send(click($next,'/catalog-asset '));
+$history=$send(click($card,'/asset-history '));
+$send('/filter history');
+$history=$send('2026-12-10');
+$next=$send(click($history,'/asset-history '.TestAsset::class.' 7 1'));
+check(end($inv->calls)===['history',8,'2026-12-10'],'history paging lost filter');
+check(in_array('/catalog-asset '.TestAsset::class.' 7',payloads($next),true),'history missing card back');
+$send('/reports');
+$report=$send('/report-list presence 0 last');
+$send('/filter report');
+$report=$send('PC-7');
+$next=$send('/report-list presence 1 last');
+check(end($inv->calls)===['report',8,'PC-7'],'report paging lost filter');
+check(in_array('/check',payloads($next),true),'report missing parent');
 echo "Bot dialog scenarios passed\n";
