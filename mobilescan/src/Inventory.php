@@ -184,7 +184,7 @@ final class Inventory
         return [$assets, $scanned === 60 ? $last : null];
     }
 
-    public function locationAssets(string $query, ?int $room, int $typeIndex, int $after): array
+    public function locationAssets(string $query, ?int $room, int $typeIndex, int $after, string $assetQuery = ''): array
     {
         $locations = [];
         if ($room !== null) {
@@ -198,23 +198,29 @@ final class Inventory
                 }
             }
         }
+        [$results,$next]=$this->browseAssets($assetQuery,array_keys($locations),$typeIndex,$after);
+        return [$results,$next,count($locations)];
+    }
+
+    public function browseAssets(string $query, int|array|null $room, int $typeIndex, int $after): array
+    {
         $types = array_keys($this->catalogTypes());
         $results = [];
         for ($index = $typeIndex; $index < count($types); $index++) {
             $type = $types[$index];
             [$assets, $next] = $this->catalogPage($type, $index === $typeIndex ? $after : 0,
-                array_keys($locations), '', 8 - count($results));
+                $room, $query, 8 - count($results));
             foreach ($assets as $id => $name) {
                 $results[] = ['type' => $type, 'id' => $id, 'name' => $name];
             }
             if ($next !== null) {
-                return [$results, [$index, $next], count($locations)];
+                return [$results, [$index, $next]];
             }
             if (count($results) === 8) {
-                return [$results, isset($types[$index + 1]) ? [$index + 1, 0] : null, count($locations)];
+                return [$results, isset($types[$index + 1]) ? [$index + 1, 0] : null];
             }
         }
-        return [$results, null, count($locations)];
+        return [$results, null];
     }
 
     public function catalogAsset(string $type, int $id): array
@@ -457,7 +463,7 @@ final class Inventory
     }
 
     // Count current, readable assets in the selected room. Presence is unique by type and ID.
-    public function roomProgress(array $run, int $offset = 0): array
+    public function roomProgress(array $run, int $offset = 0, string $query = ''): array
     {
         global $DB;
         $this->room((int)$run['room']);
@@ -469,7 +475,7 @@ final class Inventory
         ]]) as $event) {
             $presentIds[$event['itemtype'] . ':' . (int)$event['items_id']] = true;
         }
-        $total = $present = $remaining = 0;
+        $total = $present = $remaining = $matched = 0;
         $entries = [];
         foreach ($this->catalogTypes() as $type=>$label) {
             $table = $type::getTable();
@@ -487,11 +493,17 @@ final class Inventory
                 catch (\PluginMobilescanError $e) { if ($e->status===403) { continue; } throw $e; }
                 $total++;
                 if (isset($presentIds[$type . ':' . $id])) { $present++; continue; }
-                if ($remaining >= $offset && count($entries)<9) {
+                $remaining++;
+                if ($query !== '') {
+                    $labels=plugin_mobilescan_labels_get($type,$id,$item);
+                    $name=(string)($item->fields['name'] ?? '');
+                    if (mb_stripos($name,$query)===false && mb_stripos($labels['inventoryName'],$query)===false
+                        && !in_array($query,[(string)$id,(string)($item->fields['otherserial']??''),(string)($item->fields['serial']??''),$labels['inventoryBarcode']],true)) { continue; }
+                }
+                if ($matched++ >= $offset && count($entries)<9) {
                     $entries[]=['type'=>$type,'id'=>$id,'name'=>plugin_mobilescan_text($item->fields['name'] ?? '') ?: $label . ' #' . $id,
                         'number'=>(string)($item->fields['otherserial'] ?? '')];
                 }
-                $remaining++;
             }
         }
         return ['total'=>$total,'present'=>$present,'remaining'=>$remaining,'entries'=>$entries];

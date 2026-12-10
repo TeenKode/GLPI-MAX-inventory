@@ -50,8 +50,8 @@ try {
     if (!Plugin::isPluginActive('mobilescan')) {
         throw new RuntimeException('Activate GLPI Inventory in GLPI');
     }
-    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.8.0', '<')) {
-        throw new RuntimeException('GLPI Inventory 0.8.0 requires active Fields');
+    if (!Plugin::isPluginActive('fields') || version_compare((string)(plugin_version_mobilescan()['version'] ?? '0'), '0.8.1', '<')) {
+        throw new RuntimeException('GLPI Inventory 0.8.1 requires active Fields');
     }
     require_once Plugin::getPhpDir('mobilescan') . '/inc/service.php';
     foreach (['Max', 'Inventory', 'Labels', 'LabelEditor', 'Dialog', 'Settings'] as $class) {
@@ -97,7 +97,7 @@ try {
         throw new RuntimeException('State directory belongs to a different MAX bot');
     }
     $state['bot'] = $me;
-    fwrite(STDOUT, "GLPI Inventory 0.8.0 MAX ready\n");
+    fwrite(STDOUT, "GLPI Inventory 0.8.1 MAX ready\n");
     if (in_array('--check', $argv, true)) {
         exit(0);
     }

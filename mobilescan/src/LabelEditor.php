@@ -56,8 +56,9 @@ final class LabelEditor
                 return Dialog::reply('Выберите верное значение: ' . self::FIELDS[$argument], $rows);
             }
             if ($action === 'cancel') {
+                $dirty=$draft['values'] !== $draft['original'];
                 unset($run['editor']);
-                return Dialog::reply('Изменения отменены.', [[['К результатам поиска', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
+                return Dialog::reply($dirty?'Изменения отменены.':'Реквизиты не изменены.', [[['Назад', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
             }
             if ($action === 'view') {
                 unset($draft['input'], $draft['choices'], $draft['photo'], $draft['ocr_photo']);
@@ -83,10 +84,10 @@ final class LabelEditor
                         return $this->view($draft, '✅ Данные сохранены. Фото пока не прикреплено.' . $reason);
                     }
                     unset($run['editor']);
-                    return Dialog::reply('✅ Данные наклейки сохранены, фото прикреплено к активу в GLPI.', [[['К результатам поиска', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
+                    return Dialog::reply('✅ Данные наклейки сохранены, фото прикреплено к активу в GLPI.', [[['Назад', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
                 }
                 unset($run['editor']);
-                return Dialog::reply('✅ Данные наклейки сохранены в GLPI.', [[['К результатам поиска', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
+                return Dialog::reply('✅ Данные наклейки сохранены в GLPI.', [[['Назад', '/catalog-return']], [['Следующая карточка', '/search-return']], [['Главное меню', '/start']]]);
             }
             if (in_array($action, ['field', 'read'], true) && isset(self::FIELDS[$argument])
                 && ($argument !== 'number' || $draft['has_number'])

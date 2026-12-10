@@ -18,8 +18,9 @@ final class Dialog
             $buttons[] = array_map(static function (array $button): array {
                 [$label, $payload] = $button;
                 $icon = $button[2] ?? match (true) {
-                    $label === 'Назад' => '⬅️',
-                    $label === 'Далее' => '➡️',
+                    str_starts_with($label, 'Назад') => '⬅️',
+                    $label === 'Предыдущая страница' => '◀️',
+                    $label === 'Следующая страница', $label === 'Далее' => '➡️',
                     $label === 'Отмена' => '↩️',
                     str_contains($label, 'поиск'), str_starts_with($label, 'Найти') => '🔎',
                     str_starts_with($payload, '/finish') => '🏁',
@@ -83,7 +84,9 @@ final class Dialog
     {
 
         if (!$home) {
-            $rows[] = [['Главное меню', '/start']];
+            $hasHome = false;
+            foreach ($rows as $row) { foreach ($row as $button) { if ($button[1] === '/start') { $hasHome = true; } } }
+            if (!$hasHome) { $rows[] = [['Главное меню', '/start']]; }
         }
         return self::reply($text, $rows);
     }
@@ -105,11 +108,13 @@ final class Dialog
     private function searchMenu(array &$run): array
     {
         $run['search_prompt'] = 'catalog';
+        $run['filter_back'] = '/search-menu';
         return $this->screen(($run['mode'] === 'edit' ? '✏️ Заполнение реквизитов. Найдите существующую карточку имущества.' : '🔎 Поиск имущества.')
             . "\nВведите название, имя в инвентаризации, инвентарный или серийный номер, штрихкод либо ID. Можно отправить фото наклейки.", [
             [['Найти по фотографии', '/search-photo', '📷']],
-            [['Выбрать кабинет', '/location-search', '📍']],
-            [['Выбрать тип имущества', '/catalog', '🗂️']],
+            [['Выбрать кабинет', '/locations 0', '📍']],
+            [['Выбрать тип имущества', '/types 0', '🗂️']],
+            [['Назад', '/start']],
         ]);
     }
 
@@ -136,17 +141,29 @@ final class Dialog
                 }
             }
             unset($run['search_prompt']);
-            $run['catalog_return'] = '/search-return';
-            $rows = [];
-            foreach (array_slice($matches, 0, 10) as $asset) {
-                $rows[] = [[mb_substr($asset['name'], 0, 45) . ' · ' . $asset['number'],
-                    '/catalog-asset ' . $asset['type'] . ' ' . $asset['id'], self::assetIcon($asset['type'])]];
-            }
-            $rows[] = [['Назад к поиску', '/search-return']];
-            return $this->screen($matches ? '🔎 Возможные совпадения по фото. Выберите и сверьте карточку.'
-                : 'Совпадений по распознанным номерам и штрихкодам нет. Попробуйте текстовый поиск.', $rows);
+            $run['photo_results'] = array_values($matches);
+            return $this->photoResults($run, 0);
         }
         return null;
+    }
+
+    private function photoResults(array &$run, int $page): array
+    {
+        $matches = $run['photo_results'] ?? [];
+        $run['catalog_return'] = '/photo-results ' . $page;
+        $rows = [];
+        foreach (array_slice($matches, $page * 8, 8) as $asset) {
+            $rows[] = [[mb_substr($asset['name'], 0, 45) . ' · ' . $asset['number'],
+                '/catalog-asset ' . $asset['type'] . ' ' . $asset['id'], self::assetIcon($asset['type'])]];
+        }
+        $nav = [];
+        if ($page > 0) { $nav[] = ['Предыдущая страница', '/photo-results ' . ($page-1)]; }
+        if (count($matches) > ($page+1)*8) { $nav[] = ['Следующая страница', '/photo-results ' . ($page+1)]; }
+        if ($nav) { $rows[] = $nav; }
+        $rows[] = [['Найти по тексту', '/filter catalog', '🔎'], ['Повторить фото', '/search-photo', '📷']];
+        $rows[] = [['Назад', '/search-menu']];
+        return $this->screen($matches ? '🔎 Совпадения по фото. Выберите карточку. Страница ' . ($page+1)
+            : 'Совпадений по фото нет. Попробуйте текстовый поиск.', $rows);
     }
 
     public function handle(array $message, Inventory $inventory, array &$run): array
@@ -170,25 +187,53 @@ final class Dialog
         if (in_array($text, ['/search','/edit-data','/search-return'], true)) {
             if ($text !== '/search-return') { $run['mode'] = $text === '/edit-data' ? 'edit' : 'search'; }
             if (!in_array($run['mode'] ?? '', ['search','edit'], true)) { $run['mode'] = 'search'; }
-            unset($run['catalog_query'], $run['catalog_navigation'], $run['catalog_room'], $run['location_query'], $run['location_room'], $run['location_navigation']);
+            unset($run['catalog_query'], $run['catalog_navigation'], $run['catalog_room'], $run['location_query'], $run['location_room'], $run['location_navigation'],
+                $run['type_query'], $run['type_list_query'], $run['type_parent'], $run['location_asset_query'], $run['location_parent'], $run['global_navigation'], $run['photo_results'], $run['filter_back']);
             return $this->searchMenu($run);
         }
         if ($text === '/inventory') {
             $run['mode'] = 'inventory';
             if (isset($run['uuid'])) { return $this->handle(['text'=>'/scanner','mid'=>$message['mid']], $inventory, $run); }
-            unset($run['room_query']);
+            unset($run['room_query'],$run['remaining_query']);
             $text = $message['text'] = '/rooms';
         }
         if ($text === '/reports') {
             $run['mode'] = 'reports';
             $text = $message['text'] = '/check';
         }
+        if (preg_match('/\A\/label \S+ [1-9]\d{0,9}\z/',$text) && !isset($run['editor'])) {
+            $run['editor_return']=$run['card_screen'] ?? $run['catalog_return'] ?? '/search-menu';
+        }
         if (($edit = $this->editor->handle($message, $inventory, $run)) !== null) {
             return $edit;
         }
+        if ($text === '/search-menu') {
+            if (!in_array($run['mode'] ?? '', ['search','edit'], true)) { $run['mode']='search'; }
+            return $this->searchMenu($run);
+        }
         if ($text === '/search-photo') {
             $run['search_prompt'] = 'catalog';
-            return $this->screen('📷 Отправьте фото наклейки. Я предложу совпадающие карточки для сверки.', [[['Назад', '/search-return']]]);
+            return $this->screen('📷 Отправьте фото наклейки. Я предложу совпадающие карточки для сверки.', [[['Назад', '/search-menu']]]);
+        }
+        if ($text === '/catalog-return') {
+            $text = $run['editor_return'] ?? $run['catalog_return'] ?? '/catalog';
+            unset($run['editor_return']);
+            return $this->handle(['text'=>$text,'mid'=>$message['mid']], $inventory, $run);
+        }
+        if (preg_match('/\A\/filter (catalog|types|locations|type|location|remaining|room)\z/', $text, $parts)) {
+            $kind = $parts[1];
+            $run['search_prompt'] = $kind;
+            $run['filter_back'] = $run['list_screen'] ?? '/search-menu';
+            return $this->screen(match ($kind) {
+                'types' => '🔎 Введите название типа имущества.',
+                'locations','room' => '🔎 Введите название кабинета или его ID.',
+                default => '🔎 Введите название, имя в инвентаризации, инвентарный или серийный номер, штрихкод либо ID имущества.',
+            }, [[['Назад', $run['filter_back']]]]);
+        }
+        if (preg_match('/\A\/photo-results (\d{1,6})\z/', $text, $parts)) {
+            unset($run['search_prompt']);
+            $run['list_screen'] = $text;
+            return $this->photoResults($run, (int)$parts[1]);
         }
         if (($photo = $this->searchPhoto($message, $inventory, $run)) !== null) { return $photo; }
         if ($text !== '' && !str_starts_with($text, '/') && in_array($run['mode'] ?? '', ['search', 'edit'], true) && !isset($run['search_prompt'])) {
@@ -196,17 +241,26 @@ final class Dialog
         }
         if ($text !== '' && !str_starts_with($text, '/') && isset($run['search_prompt'])) {
             $query = mb_substr($text, 0, 100);
-            if ($run['search_prompt'] === 'room') {
-                $run['room_query'] = $query;
-                $text = '/rooms 0';
-            } elseif ($run['search_prompt'] === 'location-assets') {
-                $run['location_query'] = $query;
-                unset($run['location_room'], $run['location_navigation']);
-                $text = '/location-assets 0 0';
-            } else {
-                $run['catalog_query'] = $query;
-                $run['catalog_navigation'] = [];
-                $text = '/catalog';
+            switch ($run['search_prompt']) {
+                case 'room': $run['room_query']=$query; $text='/rooms 0'; break;
+                case 'locations':
+                case 'location-assets': $run['location_query']=$query; $text='/locations 0'; break;
+                case 'types': $run['type_list_query']=$query; $text='/types 0'; break;
+                case 'type':
+                    $run['type_query']=$query;
+                    $run['catalog_navigation']=[];
+                    $text='/catalog-type ' . ($run['active_type'] ?? '') . ' 0';
+                    break;
+                case 'location':
+                    $run['location_asset_query']=$query;
+                    $run['location_navigation']=[];
+                    $text='/location-assets 0 0';
+                    break;
+                case 'remaining': $run['remaining_query']=$query; $text='/remaining 0'; break;
+                default:
+                    $run['catalog_query']=$query;
+                    $run['global_navigation']=[];
+                    $text='/catalog';
             }
         }
         if (str_starts_with($text, '/')) {
@@ -233,28 +287,64 @@ final class Dialog
             return $this->screen('🔎 Введите название, имя в инвентаризации, инвентарный номер, штрихкод, серийный номер или ID имущества.', [[['Назад', '/search-return']]]);
         }
         if ($text === '/location-search') {
-            if (!in_array($run['mode'] ?? '', ['search','edit','inventory'], true)) { $run['mode'] = 'search'; }
-            $run['search_prompt'] = 'location-assets';
-            $rows = [];
-            foreach ($inventory->rooms(0, 8, '', true) as $id => $name) {
-                $rows[] = [[$name, '/catalog-room ' . $id, '📍']];
-            }
-            $rows[] = [['Назад к поиску', '/search-return']];
-            return $this->screen('📍 Выберите кабинет или введите часть его названия / ID.', $rows);
+            unset($run['location_query']);
+            $text = '/locations 0';
         }
+        if ($text === '/locations-clear') { unset($run['location_query']); $text='/locations 0'; }
+        if (preg_match('/\A\/locations (\d{1,6})\z/', $text, $parts)) {
+            if (!in_array($run['mode'] ?? '', ['search','edit'],true)) { $run['mode']='search'; }
+            $page=(int)$parts[1]; $query=$run['location_query'] ?? '';
+            $rooms=$inventory->rooms($page*8,9,$query,true);
+            $run['list_screen']=$text;
+            $run['location_parent']=$text;
+            $run['search_prompt']='locations';
+            $rows=[[['Найти кабинет','/filter locations','🔎']]];
+            if ($query!=='') { $rows[]=[['Сбросить поиск','/locations-clear']]; }
+            foreach (array_slice($rooms,0,8,true) as $id=>$name) { $rows[]=[[$name,'/catalog-room '.$id,'📍']]; }
+            $nav=[];
+            if ($page>0) { $nav[]=['Предыдущая страница','/locations '.($page-1)]; }
+            if (count($rooms)>8) { $nav[]=['Следующая страница','/locations '.($page+1)]; }
+            if ($nav) { $rows[]=$nav; }
+            $rows[]=[['Назад','/search-menu']];
+            return $this->screen('📍 Выберите кабинет. Страница '.($page+1).($query!==''?"\nПоиск: «$query»":'').(!$rooms?"\nКабинеты не найдены.":''),$rows);
+        }
+        if ($text === '/types-clear') { unset($run['type_list_query']); $text='/types 0'; }
+        if (preg_match('/\A\/types (\d{1,6})\z/', $text, $parts)) {
+            $page=(int)$parts[1]; $query=$run['type_list_query'] ?? '';
+            $types=array_filter($inventory->catalogTypes(),static fn($label,$type)=>$query==='' || mb_stripos($type::getTypeName(2).' '.$label,$query)!==false,ARRAY_FILTER_USE_BOTH);
+            $run['list_screen']=$text; $run['type_parent']=$text; $run['search_prompt']='types';
+            $rows=[[['Найти тип имущества','/filter types','🔎']]];
+            if ($query!=='') { $rows[]=[['Сбросить поиск','/types-clear']]; }
+            foreach (array_slice($types,$page*8,8,true) as $type=>$label) {
+                $rows[]=[[$type::getTypeName(2),'/type-open '.$type,self::assetIcon($type)]];
+            }
+            $nav=[];
+            if ($page>0) { $nav[]=['Предыдущая страница','/types '.($page-1)]; }
+            if (count($types)>($page+1)*8) { $nav[]=['Следующая страница','/types '.($page+1)]; }
+            if ($nav) { $rows[]=$nav; }
+            $rows[]=[['Назад','/search-menu']];
+            return $this->screen('🗂️ Типы имущества. Страница '.($page+1).($query!==''?"\nПоиск: «$query»":'').(!$types?"\nТипы не найдены.":''),$rows);
+        }
+        if (preg_match('/\A\/type-open (\S+)\z/', $text, $parts)) {
+            $run['active_type']=$parts[1]; unset($run['type_query'],$run['catalog_navigation']);
+            $text='/catalog-type '.$parts[1].' 0';
+        }
+        if ($text === '/type-clear') { unset($run['type_query'],$run['catalog_navigation']); $text='/catalog-type '.($run['active_type']??'').' 0'; }
+        if ($text === '/location-clear') { unset($run['location_asset_query'],$run['location_navigation']); $text='/location-assets 0 0'; }
+        if ($text === '/remaining-clear') { unset($run['remaining_query']); $text='/remaining 0'; }
         if ($text === '/rooms-clear') {
             unset($run['room_query']);
             $text = '/rooms 0';
         }
         if ($text === '/catalog-clear') {
-            unset($run['catalog_query'], $run['catalog_navigation'], $run['catalog_room']);
+            unset($run['catalog_query'], $run['catalog_navigation'], $run['catalog_room'], $run['global_navigation']);
             $text = '/catalog';
         }
         if (preg_match('/\A\/catalog-room ([1-9]\d{0,9})\z/', $text, $parts)) {
             $room = (int) $parts[1];
             $inventory->room($room);
             $run['location_room'] = $room;
-            unset($run['location_query'], $run['location_navigation']);
+            unset($run['location_asset_query'], $run['location_navigation']);
             $text = '/location-assets 0 0';
         }
         if ($text === '/mobile-scan') {
@@ -264,6 +354,7 @@ final class Dialog
         if ($text === '/scanner') {
             $run['mode'] = 'inventory';
             $run['catalog_return'] = '/scanner';
+            unset($run['search_prompt']);
             if (!isset($run['uuid'])) { return $this->screen('Выберите кабинет для инвентаризации.', [[['Выбрать кабинет', '/rooms']]]); }
             $report = $inventory->report($run);
             return $this->menu('📋 Инвентаризация · ' . $inventory->room($run['room'])
@@ -306,67 +397,42 @@ final class Dialog
             if (!$entries) {
                 $lines[] = 'Записей нет.';
             }
-            $nav = [['Назад', $page > 0 ? "/report-list $kind " . ($page - 1) . " $scope" : '/check']];
-            if (count($entries) > 8) {
-                $nav[] = ['Далее', "/report-list $kind " . ($page + 1) . " $scope"];
-            }
-            return $this->screen(implode("\n", $lines), [$nav]);
+            $nav = [];
+            if ($page>0) { $nav[]=['Предыдущая страница',"/report-list $kind ".($page-1)." $scope"]; }
+            if (count($entries)>8) { $nav[]=['Следующая страница',"/report-list $kind ".($page+1)." $scope"]; }
+            $rows=$nav?[$nav]:[];
+            $rows[]=[['Назад',$scope==='active' ? '/report '.$selected['uuid'] : '/check']];
+            return $this->screen(implode("\n",$lines),$rows);
         }
-        if ($text === '/catalog') {
-            if (!in_array($run['mode'] ?? '', ['search','edit','inventory'], true)) { $run['mode'] = 'search'; }
-            $rows = [];
-            $run['catalog_return'] = '/catalog';
-            $query = $run['catalog_query'] ?? '';
-            $room = ($run['mode'] ?? '') === 'inventory' ? ($run['room'] ?? null) : ($run['catalog_room'] ?? null);
-            if ($query !== '') {
-                $matches = [];
-                foreach (array_keys($inventory->catalogTypes()) as $type) {
-                    [$assets] = $inventory->catalogPage($type, 0, $room, $query);
-                    foreach ($assets as $id => $name) {
-                        $matches[] = [[mb_substr($name, 0, 50) . ' · ' . $type::getTypeName(1) . ' · ' . $id,
-                            '/catalog-asset ' . $type . ' ' . $id, self::assetIcon($type)]];
-                        if (count($matches) === 8) {
-                            break 2;
-                        }
-                    }
-                }
-                $rows = $matches;
+        if ($text === '/catalog') { $text='/catalog-page 0 0'; }
+        if (preg_match('/\A\/catalog-page (\d{1,4}) (\d{1,10})\z/', $text, $parts)) {
+            if (!in_array($run['mode'] ?? '', ['search','edit','inventory'],true)) { $run['mode']='search'; }
+            $index=(int)$parts[1]; $cursor=(int)$parts[2];
+            $query=$run['catalog_query'] ?? '';
+            $room=($run['mode']??'')==='inventory'?($run['room']??null):null;
+            $run['catalog_return']=$run['list_screen']=$text;
+            $run['search_prompt']='catalog';
+            [$assets,$next]=$inventory->browseAssets($query,$room,$index,$cursor);
+            $rows=[];
+            foreach ($assets as $asset) {
+                $type=$asset['type'];
+                $rows[]=[[mb_substr($asset['name'],0,50).' · '.$type::getTypeName(1).' · '.$asset['id'],
+                    '/catalog-asset '.$type.' '.$asset['id'],self::assetIcon($type)]];
             }
-            $matchingRooms = [];
-            if ($query !== '' && $room === null) {
-                $matchingRooms = $inventory->rooms(0, 5, $query, true);
-                if ($matchingRooms && !$matches) {
-                    $run['location_query'] = $query;
-                    unset($run['location_room'], $run['location_navigation']);
-                    return $this->handle(['text' => '/location-assets 0 0'], $inventory, $run);
-                }
-                foreach ($matchingRooms as $id => $name) {
-                    $rows[] = [[$name . ' · ' . $id, '/catalog-room ' . $id, '📍']];
-                }
+            $nav=[]; $key="$index:$cursor";
+            if (isset($run['global_navigation'][$key])) { $nav[]=['Предыдущая страница',$run['global_navigation'][$key]]; }
+            if ($next!==null) {
+                [$ni,$nc]=$next;
+                $run['global_navigation']["$ni:$nc"]=$text;
+                $run['global_navigation']=array_slice($run['global_navigation'],-100,null,true);
+                $nav[]=['Следующая страница',"/catalog-page $ni $nc"];
             }
-            $rows[] = [['Текстовый поиск', '/catalog-search', '🔎']];
-            $rows[] = [['По кабинету', '/location-search', '📍']];
-            if ($query !== '' || isset($run['catalog_room'])) {
-                $rows[] = [['Сбросить поиск', '/catalog-clear']];
-            }
-            foreach (array_keys($inventory->catalogTypes()) as $type) {
-                $rows[] = [[$type::getTypeName(2), '/catalog-type ' . $type . ' 0', self::assetIcon($type)]];
-            }
-            $title = $room === null ? '🗂️ Каталог. Найдите актив или выберите тип.'
-                : '🗂️ Каталог · ' . $inventory->room($room) . '. Выберите тип оборудования.';
-            if ($query !== '') {
-                $title = empty($matches) ? "🔎 Активы по запросу «{$query}» не найдены." : "🔎 Поиск: «{$query}». До 8 совпадений. Выберите тип, чтобы просмотреть остальные.";
-                if ($matchingRooms) {
-                    $title .= "\n📍 Найдены кабинеты. Выберите кабинет, чтобы посмотреть его оборудование.";
-                }
-            }
-            return $this->screen($title, array_slice($rows, 0, 25), true);
-        }
-        if ($text === '/catalog-return') {
-            $text = $run['catalog_return'] ?? '/catalog';
-            if (in_array($text, ['/catalog','/search-return','/scanner'], true)) {
-                return $this->handle(['text'=>$text,'mid'=>$message['mid']], $inventory, $run);
-            }
+            if ($nav) { $rows[]=$nav; }
+            $rows[]=[['Поиск имущества','/filter catalog','🔎']];
+            if ($query!=='') { $rows[]=[['Сбросить поиск','/catalog-clear']]; }
+            $rows[]=[['По кабинету','/locations 0','📍'],['По типу','/types 0','🗂️']];
+            $rows[]=[['Назад','/search-menu']];
+            return $this->screen(($query!==''?"🔎 Поиск: «$query»":'🗂️ Имущество').(!$assets?"\nСовпадений на этой странице нет.":''),$rows);
         }
         if (preg_match('/\A\/location-assets (\d{1,4}) (\d{1,10})\z/', $text, $parts)) {
             $room = $run['location_room'] ?? null;
@@ -376,8 +442,10 @@ final class Dialog
             }
             $index = (int) $parts[1];
             $id = (int) $parts[2];
-            [$assets, $next, $locations] = $inventory->locationAssets($query, $room, $index, $id);
-            $run['catalog_return'] = $text;
+            $assetQuery=$run['location_asset_query'] ?? '';
+            [$assets, $next, $locations] = $inventory->locationAssets($query, $room, $index, $id,$assetQuery);
+            $run['catalog_return'] = $run['list_screen'] = $text;
+            $run['search_prompt']='location';
             $rows = [];
             if ($room === null && $index === 0 && $id === 0 && $locations > 1) {
                 foreach ($inventory->rooms(0, 5, $query, true) as $locationId => $name) {
@@ -389,43 +457,53 @@ final class Dialog
                 $rows[] = [[mb_substr($asset['name'], 0, 60) . ' · ' . $asset['id'],
                     '/catalog-asset ' . $type . ' ' . $asset['id'], self::assetIcon($type)]];
             }
-            $navigation = [['Назад', $run['location_navigation']["$index:$id"] ?? '/catalog']];
+            $navigation = [];
+            if (isset($run['location_navigation']["$index:$id"])) { $navigation[]=['Предыдущая страница',$run['location_navigation']["$index:$id"]]; }
             if ($next !== null) {
                 [$nextIndex, $nextId] = $next;
                 $run['location_navigation']["$nextIndex:$nextId"] = $text;
                 $run['location_navigation'] = array_slice($run['location_navigation'], -100, null, true);
-                $navigation[] = ['Далее', "/location-assets $nextIndex $nextId"];
+                $navigation[] = ['Следующая страница', "/location-assets $nextIndex $nextId"];
             }
-            $rows[] = $navigation;
-            $rows[] = [['Найти другое расположение', '/location-search', '🔎']];
+            if ($navigation) { $rows[] = $navigation; }
+            $rows[] = [['Поиск в кабинете', '/filter location', '🔎']];
+            if ($assetQuery!=='') { $rows[]=[['Сбросить поиск','/location-clear']]; }
+            $rows[]=[['Назад',$run['location_parent'] ?? '/locations 0']];
             $label = $room !== null ? $inventory->room($room) : "«{$query}» · местоположений: $locations";
             $hint = $locations === 0 ? 'Местоположения не найдены.'
                 : ($assets ? 'Выберите актив.' : 'На этой странице нет доступных активов.');
-            return $this->screen("📍 $label\n$hint", $rows);
+            return $this->screen("📍 $label\n$hint".($assetQuery!==''?"\nПоиск: «$assetQuery»":''), $rows);
         }
         if (preg_match('/\A\/catalog-type (\S+) (\d{1,10})\z/', $text, $parts)) {
             $type = $parts[1];
             $cursor = (int) $parts[2];
-            $query = $run['catalog_query'] ?? '';
+            $query = $run['type_query'] ?? '';
+            $run['active_type']=$type;
+            $run['search_prompt']='type';
             [$assets, $next] = $inventory->catalogPage($type, $cursor, (($run['mode'] ?? '') === 'inventory' ? ($run['room'] ?? null) : ($run['catalog_room'] ?? null)), $query);
-            $run['catalog_return'] = $text;
+            $run['catalog_return'] = $run['list_screen'] = $text;
             $rows = [];
             foreach ($assets as $id => $name) {
                 $rows[] = [[$name . ' · ' . $id, '/catalog-asset ' . $parts[1] . ' ' . $id, self::assetIcon($type)]];
             }
             $prev = $run['catalog_navigation'][$type][$cursor] ?? null;
-            $navigation = [['Назад', $prev === null ? '/catalog' : '/catalog-type ' . $type . ' ' . $prev]];
+            $navigation = [];
+            if ($prev!==null) { $navigation[]=['Предыдущая страница','/catalog-type '.$type.' '.$prev]; }
             if ($next !== null) {
                 $run['catalog_navigation'][$type][$next] = $cursor;
                 $run['catalog_navigation'][$type] = array_slice($run['catalog_navigation'][$type], -100, null, true);
-                $navigation[] = ['Далее', '/catalog-type ' . $type . ' ' . $next];
+                $navigation[] = ['Следующая страница', '/catalog-type ' . $type . ' ' . $next];
             }
-            $rows[] = $navigation;
-            return $this->screen($assets ? '🗂️ Каталог · ' . $type::getTypeName(2) : '🔎 В этой части каталога нет доступных активов.', $rows);
+            if ($navigation) { $rows[] = $navigation; }
+            $rows[]=[['Поиск по выбранному типу','/filter type','🔎']];
+            if ($query!=='') { $rows[]=[['Сбросить поиск','/type-clear']]; }
+            $rows[]=[['Назад',$run['type_parent'] ?? '/types 0']];
+            return $this->screen('🗂️ '.$type::getTypeName(2).($query!==''?"\nПоиск: «$query»":'').(!$assets?"\nСовпадений на этой странице нет.":''),$rows);
         }
         if (preg_match('/\A\/catalog-asset (\S+) ([1-9]\d{0,9})\z/', $text, $parts)) {
             $asset = $inventory->catalogAsset($parts[1], (int) $parts[2]);
             if (($run['mode'] ?? '') === 'edit' && $inventory->canEdit($asset['type'], $asset['id'])) {
+                $run['editor_return']=$run['catalog_return'] ?? '/search-menu';
                 return $this->editor->handle(['text'=>'/label ' . $asset['type'] . ' ' . $asset['id'], 'mid'=>$message['mid']], $inventory, $run);
             }
             $details = [
@@ -438,7 +516,8 @@ final class Dialog
                 'Организация: ' . ($asset['entity'] ?: '—'),
                 'Местоположение: ' . ($asset['location'] ?: '—'),
             ];
-            $rows = [[['Назад к результатам', '/catalog-return']], [['История инвентаризации', '/asset-history ' . $asset['type'] . ' ' . $asset['id'], '🕘']]];
+            $run['card_screen']=$text;
+            $rows = [[['Назад', '/catalog-return']], [['История инвентаризации', '/asset-history ' . $asset['type'] . ' ' . $asset['id'], '🕘']]];
             if ($inventory->canEdit($asset['type'], $asset['id'])) {
                 $rows[] = [['Изменить реквизиты / добавить фото', '/label ' . $asset['type'] . ' ' . $asset['id']]];
             }
@@ -477,18 +556,22 @@ final class Dialog
             $size = 8;
             $query = $run['room_query'] ?? '';
             $rooms = $inventory->rooms($page * $size, $size + 1, $query, true);
-            $rows = [[['Найти кабинет', '/room-search']]];
+            $run['list_screen']=$text;
+            $run['search_prompt']='room';
+            $rows = [[['Найти кабинет', '/filter room','🔎']]];
             if ($query !== '') {
                 $rows[0][] = ['Сбросить поиск', '/rooms-clear'];
             }
             foreach (array_slice($rooms, 0, $size, true) as $id => $name) {
                 $rows[] = [[$name . ' · ' . $id, '/room ' . $id]];
             }
-            $navigation = [['Назад', $page > 0 ? '/rooms ' . ($page - 1) : '/check']];
+            $navigation = [];
+            if ($page>0) { $navigation[]=['Предыдущая страница','/rooms '.($page-1)]; }
             if (count($rooms) > $size) {
-                $navigation[] = ['Далее', '/rooms ' . ($page + 1)];
+                $navigation[] = ['Следующая страница', '/rooms ' . ($page + 1)];
             }
-            $rows[] = $navigation;
+            if ($navigation) { $rows[] = $navigation; }
+            $rows[]=[['Назад','/start']];
             $title = $rooms ? '📍 Выберите кабинет или место хранения.' : '🔎 Кабинеты не найдены.';
             return $this->screen($query === '' ? $title : "$title Поиск: «{$query}».", $rows);
         }
@@ -512,17 +595,24 @@ final class Dialog
         if (preg_match('/\A\/remaining (\d{1,6})\z/', $text, $parts)) {
             $run['mode'] = 'inventory';
             $page = (int)$parts[1];
-            $progress = $inventory->roomProgress($run, $page * 8);
+            $query=$run['remaining_query'] ?? '';
+            $progress = $inventory->roomProgress($run, $page * 8,$query);
+            $run['search_prompt']='remaining';
+            $run['list_screen']=$text;
             $rows = [];
             foreach (array_slice($progress['entries'], 0, 8) as $asset) {
                 $rows[] = [[mb_substr($asset['name'],0,45) . ' · ' . ($asset['number'] ?: 'без инв. №'),
                     '/catalog-asset ' . $asset['type'] . ' ' . $asset['id'], self::assetIcon($asset['type'])]];
             }
             $run['catalog_return'] = $text;
-            $nav = [['Назад', $page ? '/remaining ' . ($page-1) : '/scanner']];
-            if (count($progress['entries']) > 8) { $nav[] = ['Далее', '/remaining ' . ($page+1)]; }
-            $rows[] = $nav;
-            return $this->screen('📋 Не проверено: ' . $progress['remaining'], $rows);
+            $nav = [];
+            if ($page>0) { $nav[]=['Предыдущая страница','/remaining '.($page-1)]; }
+            if (count($progress['entries'])>8) { $nav[]=['Следующая страница','/remaining '.($page+1)]; }
+            if ($nav) { $rows[]=$nav; }
+            $rows[]=[['Поиск непроверенного имущества','/filter remaining','🔎']];
+            if ($query!=='') { $rows[]=[['Сбросить поиск','/remaining-clear']]; }
+            $rows[]=[['Назад','/scanner']];
+            return $this->screen('📋 Не проверено: '.$progress['remaining'].($query!==''?"\nПоиск: «$query»":''),$rows);
         }
         if (preg_match('/\A\/(finish|finish-confirm|report)(?: ([a-f0-9-]{36}))?\z/', $text, $parts)) {
             if (isset($parts[2]) && $parts[2] !== $run['uuid']) {
