@@ -1,4 +1,4 @@
-# GLPI Inventory 0.8.0
+# GLPI Inventory 0.8.1
 
 GLPI 12 / Fields 1.25.1. Unified web scanner + MAX polling worker; installation directory remains `mobilescan`. The former `maxinventory` plugin is deactivated and backed up. No uninstall or database-table removal. Existing MAX config, cursor and service are preserved. A systemd override points the existing service to the merged worker. The installer copies the old encrypted config into the new secured context without removing the old copy.
 
@@ -9,3 +9,7 @@ After installing, verify the plugin, scanner, MAX login and an inventory update 
 ## 0.8.0
 
 В MAX раздельные режимы поиска, заполнения реквизитов и инвентаризации. Поиск включает поля Fields, выбор кабинета и типа, распознавание фото. Редактор использует один снимок для выбора значений нескольких полей; запись только после подтверждения. Завершение инвентаризации требует подтверждения.
+
+## 0.8.1
+
+Контекстный поиск, сохранение фильтров и отдельные кнопки возврата и перелистывания списков в MAX.

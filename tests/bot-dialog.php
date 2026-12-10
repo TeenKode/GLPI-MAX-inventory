@@ -20,7 +20,18 @@ final class Inventory {
     public function catalogPage(string $type,int $cursor,$room,string $query): array {
         $this->calls[]=['catalog',$room,$query]; return [[7=>'PC-7'],null];
     }
-    public function rooms(int $offset,int $limit,string $query='',bool $entity=false): array { return []; }
+    public function browseAssets(string $query,$room,int $index,int $after): array {
+        [$assets]=$this->catalogPage(TestAsset::class,$after,$room,$query);
+        return [array_map(static fn($id,$name)=>['id'=>$id,'name'=>$name,'type'=>TestAsset::class],array_keys($assets),array_values($assets)), $after===0?[0,7]:null];
+    }
+    public function locationAssets(string $query,?int $room,int $index,int $after,string $assetQuery=''): array {
+        [$rows,$next]=$this->browseAssets($assetQuery,$room,$index,$after);
+        return [$rows,$next,1];
+    }
+    public function rooms(int $offset,int $limit,string $query='',bool $entity=false): array {
+        $all=[];for($i=1;$i<=20;$i++){ $all[$i]='Кабинет '.$i; }
+        return array_slice(array_filter($all,static fn($name)=>$query===''||str_contains($name,$query)),$offset,$limit,true);
+    }
     public function room(int $id): string { return 'Кабинет ' . $id; }
     public function catalogAsset(string $type,int $id): array {
         return ['type'=>$type,'id'=>$id,'name'=>'PC-7','typeLabel'=>'Компьютер','old'=>'12345',
@@ -38,8 +49,16 @@ final class Inventory {
         $this->calls[]=['find',$room,$by,$requireNumber];
         return [['type'=>TestAsset::class,'id'=>7,'name'=>'PC-7','number'=>'12345']];
     }
+    public function assetHistory(string $type,int $id,int $offset=0,string $query=''): array {
+        $this->calls[]=['history',$offset,$query];
+        return array_fill(0,$offset===0?9:1,['kind'=>'save','date_creation'=>'2026-12-10']);
+    }
+    public function reportEntries(array $run,string $kind,int $offset,string $query=''): array {
+        $this->calls[]=['report',$offset,$query];
+        return array_fill(0,$offset===0?9:1,['name'=>'PC-7','items_id'=>7,'code'=>'12345']);
+    }
     public function report(array $run): array { return ['present'=>2,'total'=>5,'remaining'=>3,'unknown'=>0]; }
-    public function roomProgress(array $run,int $offset=0): array {
+    public function roomProgress(array $run,int $offset=0,string $query=''): array {
         return $this->report($run)+['entries'=>[['type'=>TestAsset::class,'id'=>7,'name'=>'PC-7','number'=>'12345']]];
     }
 }
@@ -106,7 +125,7 @@ check(in_array(['find',null,'barcode',false],$inv->calls,true),'photo search req
 $editor=$send(click($photoResult,'/catalog-asset '));
 $back=$send(click($editor,'/label-cancel '));
 $return=$send(click($back,'/catalog-return'));
-check(str_contains($return['text'],'Заполнение реквизитов'),'return from photo results broke edit mode');
+check(str_contains($return['text'],'Совпадения по фото'),'return from photo results lost matches');
 $screen=$send('/inventory');
 check(str_contains($screen['text'],'2 из 5'),'missing progress');
 $remaining=$send('/remaining 0');
@@ -115,4 +134,49 @@ $confirm=$send('/finish '.$uuid);
 check($run['uuid']===$uuid,'finish was not confirmed');
 $send(click($confirm,'/finish-confirm '));
 check(!isset($run['uuid']) && isset($run['last_report']),'finish did not preserve report');
+$send('/search');
+$results=$send('PC-7');
+$next=$send(click($results,'/catalog-page 0 7'));
+check(in_array('/catalog-page 0 0',payloads($next),true),'global list missing previous page');
+check(end($inv->calls)===['catalog',null,'PC-7'],'global paging lost filter');
+$prompt=$send('/filter catalog');
+check(in_array('/catalog-page 0 7',payloads($prompt),true),'search prompt back lost page');
+$send('/search-menu');
+$rooms=$send('/locations 0');
+check(in_array('/locations 1',payloads($rooms),true),'rooms missing next page');
+$rooms=$send('/locations 1');
+check(in_array('/locations 0',payloads($rooms),true),'rooms missing previous page');
+$assets=$send(click($rooms,'/catalog-room '));
+$prompt=$send('/filter location');
+check(in_array('/location-assets 0 0',payloads($prompt),true),'room search prompt lost parent');
+$assets=$send('54321');
+check(end($inv->calls)[2]==='54321','room search not scoped');
+check(in_array('/locations 1',payloads($assets),true),'room assets lost parent page');
+$send('/search-menu');
+$types=$send('/types 0');
+$assets=$send(click($types,'/type-open '));
+$send('/filter type');
+$assets=$send('12345');
+check(end($inv->calls)[2]==='12345','type search filter lost');
+check(in_array('/types 0',payloads($assets),true),'type list missing back');
+$send('/search');
+$results=$send('PC-7');
+$next=$send('/catalog-page 0 7');
+$types=$send('/types 0');
+check(in_array('/catalog-page 0 7',payloads($types),true),'types must return to originating results page');
+$send('/catalog-page 0 7');
+$card=$send(click($next,'/catalog-asset '));
+$history=$send(click($card,'/asset-history '));
+$send('/filter history');
+$history=$send('2026-12-10');
+$next=$send(click($history,'/asset-history '.TestAsset::class.' 7 1'));
+check(end($inv->calls)===['history',8,'2026-12-10'],'history paging lost filter');
+check(in_array('/catalog-asset '.TestAsset::class.' 7',payloads($next),true),'history missing card back');
+$send('/reports');
+$report=$send('/report-list presence 0 last');
+$send('/filter report');
+$report=$send('PC-7');
+$next=$send('/report-list presence 1 last');
+check(end($inv->calls)===['report',8,'PC-7'],'report paging lost filter');
+check(in_array('/check',payloads($next),true),'report missing parent');
 echo "Bot dialog scenarios passed\n";
